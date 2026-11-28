@@ -1,4 +1,12 @@
-# RP Hub 魔改版
+# RP Hub 魔改版（+ H3 视频）
+
+[![License: CC BY-NC 4.0](https://img.shields.io/badge/License-CC%20BY--NC%204.0-red.svg)](LICENSE) ![NonCommercial](https://img.shields.io/badge/%E7%A6%81%E6%AD%A2%E5%95%86%E7%94%A8-NonCommercial%20Only-crimson)
+
+> [!IMPORTANT]
+> **【项目来源与非商用声明】**
+> - **基座来源**：本仓库 Fork 并基于 **[cy-2-u/rp](https://github.com/cy-2-u/rp)**（提供云同步、R2 图片托管、图库、CDN 兜底与一键部署器）二次开发，在此基础上新增 H3 视频面板、R2 成片归档与对话模型分镜功能。
+> - **原版前端来源**：本 Worker 反向代理的原版角色扮演前端来自 **[STA1N156/RP-Hub](https://github.com/STA1N156/RP-Hub)**，版权归原作者 **STA1N156** 所有。
+> - **开源协议（严禁商用）**：本项目严格遵循 **[CC BY-NC 4.0（署名-非商业性使用 4.0 国际许可协议）](LICENSE)**。**必须署名，并明确禁止任何形式的商业化使用（包括收费服务、付费打包售卖、广告盈利等）。**
 
 一个 Cloudflare Pages Worker 项目：反向代理 [RP-Hub](https://github.com/STA1N156/RP-Hub)（作者的酒馆类角色扮演前端），加入**云同步、R2 聊天图片托管、图片管理和 H3 视频**。
 
