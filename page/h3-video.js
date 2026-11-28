@@ -324,8 +324,10 @@
     notice.classList.toggle("error", isError);
   }
 
-  async function request(path, options) {
-    const response = await fetch("/__h3/api" + path, { credentials: "same-origin", ...options });
+  async function request(path, options = {}) {
+    const headers = new Headers(options.headers || undefined);
+    headers.set("X-H3-Client", "1");
+    const response = await fetch("/__h3/api" + path, { credentials: "same-origin", ...options, headers });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(data.error?.message || "请求失败（" + response.status + "）");

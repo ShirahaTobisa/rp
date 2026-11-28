@@ -1749,8 +1749,12 @@ async function h3(request, env, ctx, url) {
     const errorReply = (status, code, message) => reply({ error: { code, message } }, status);
     try {
         const from = request.headers.get('origin');
+        const fetchSite = request.headers.get('sec-fetch-site')?.toLowerCase() || '';
+        const trustedClient = fetchSite === 'same-origin' ||
+            request.headers.get('x-h3-client') === '1' ||
+            Boolean(request.headers.get('x-rp-sync-password'));
         if (method !== 'GET' && method !== 'HEAD' &&
-            ((from !== null && from !== origin) || request.headers.get('sec-fetch-site')?.toLowerCase() === 'cross-site')) {
+            (fetchSite === 'cross-site' || (from !== null && from !== origin && !trustedClient))) {
             return errorReply(403, 'invalid_origin', '请从当前站点操作');
         }
         if (method === 'GET' && path === '/__h3/api/status') {
