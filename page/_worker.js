@@ -517,9 +517,19 @@ async function verifyAuthSessionToken(token, secret, origin) {
     const key = await importHmacKey(secret, 'verify');
     return crypto.subtle.verify('HMAC', key, signature, encoder.encode(origin + '\n' + payload));
 }
+const H3_CARD_COOKIE = '__h3_card';
 function h3AuthCookie(token, secure) {
     return H3_AUTH_COOKIE + '=' + token + '; Path=/__h3; HttpOnly; SameSite=Lax; Max-Age=' +
         (token ? H3_COOKIE_AGE : 0) + (secure ? '; Secure' : '');
+}
+function h3CardCookie(card, secure) {
+    return H3_CARD_COOKIE + '=' + (card ? encodeURIComponent(card) : '') + '; Path=/__h3; HttpOnly; SameSite=Lax; Max-Age=' +
+        (card ? H3_COOKIE_AGE : 0) + (secure ? '; Secure' : '');
+}
+function readH3CardCookie(request) {
+    const cookie = request.headers.get('cookie')?.split(';').map(part => part.trim()).find(part => part.startsWith(H3_CARD_COOKIE + '='));
+    if (!cookie) return '';
+    try { return decodeURIComponent(cookie.slice(H3_CARD_COOKIE.length + 1)).trim(); } catch { return ''; }
 }
 async function h3Authorized(request, accessToken, origin) {
     if (!accessToken) return true;
@@ -1532,9 +1542,9 @@ async function serveH3R2Media(request, bucket, id, kind, download) {
 }
 
 // H3 同源 API。
-function h3Redactor(env) {
+function h3Redactor(env, extra) {
     const variants = new Set();
-    for (const value of [env.H3_CARD_CODE, env.RP_SYNC_PASSWORD, env.H3_ACCESS_TOKEN]) {
+    for (const value of [env.H3_CARD_CODE, env.RP_SYNC_PASSWORD, env.H3_ACCESS_TOKEN, extra]) {
         if (!value) continue;
         for (const secret of [String(value), String(value).trim()]) {
             if (!secret) continue;
@@ -1738,8 +1748,10 @@ async function h3(request, env, ctx, url) {
     const { method } = request;
     const bucket = env.RP_SYNC_R2;
     const h3Pass = String(env.H3_ACCESS_TOKEN || '').trim();
-    const card = String(env.H3_CARD_CODE || '').trim();
-    const redact = h3Redactor(env);
+    const envCard = String(env.H3_CARD_CODE || '').trim();
+    const headerCard = String(request.headers.get('x-h3-card-code') || '').trim();
+    const card = headerCard || readH3CardCookie(request) || envCard;
+    const redact = h3Redactor(env, card);
     const reply = (value, status = 200, cookie) => {
         const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
         if (cookie) headers['set-cookie'] = cookie;
@@ -1760,7 +1772,8 @@ async function h3(request, env, ctx, url) {
         if (method === 'GET' && path === '/__h3/api/status') {
             return reply({
                 authRequired: Boolean(h3Pass), authenticated: await h3Authorized(request, h3Pass, origin),
-                cardConfigured: Boolean(card), r2Enabled: Boolean(bucket), addonVersion: H3_ADDON_VERSION
+                cardConfigured: Boolean(card), serverCardConfigured: Boolean(envCard),
+                r2Enabled: Boolean(bucket), addonVersion: H3_ADDON_VERSION
             });
         }
         const secure = url.protocol === 'https:';
@@ -1777,6 +1790,13 @@ async function h3(request, env, ctx, url) {
             return reply({ authenticated: !h3Pass }, 200, h3AuthCookie('', secure));
         }
         if (!await h3Authorized(request, h3Pass, origin)) return errorReply(401, 'unauthorized', '请先输入访问口令');
+        if (method === 'POST' && path === '/__h3/api/card') {
+            const { cardCode } = await readH3Json(request);
+            if (typeof cardCode !== 'string') return errorReply(400, 'invalid_card', '卡密格式无效');
+            const trimmed = cardCode.trim();
+            if (trimmed.length > 512 || /[\r\n\0]/.test(trimmed)) return errorReply(400, 'invalid_card', '卡密格式无效');
+            return reply({ cardConfigured: Boolean(trimmed || envCard) }, 200, h3CardCookie(trimmed, secure));
+        }
         if (method === 'GET' && path === '/__h3/api/library') {
             return reply({ r2Enabled: Boolean(bucket), items: bucket ? await listH3Library(bucket) : [] });
         }

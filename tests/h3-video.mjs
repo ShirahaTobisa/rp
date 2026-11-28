@@ -486,7 +486,7 @@ test("Worker public routes, auth cookie, protected routes, logout and R2 media",
   const ctx = makeContext();
   const bindings = { ...env, RP_SYNC_R2: bucket };
   const run = (path, init) => worker.fetch(req(path, init), bindings, ctx);
-  const expected = { authRequired: true, authenticated: false, cardConfigured: true, r2Enabled: true, addonVersion: ADDON_VERSION };
+  const expected = { authRequired: true, authenticated: false, cardConfigured: true, serverCardConfigured: true, r2Enabled: true, addonVersion: ADDON_VERSION };
   assert.deepEqual(await (await run(api + "/status")).json(), expected);
   assert.equal((await run(api + "/auth", jsonBody({ passphrase: "wrong" }))).status, 401);
   assert.equal((await run(api + "/auth", { ...jsonBody({}), headers: { Origin: "https://other.example" } })).status, 403);
@@ -501,7 +501,7 @@ test("Worker public routes, auth cookie, protected routes, logout and R2 media",
   assert.equal(deniedHead.status, 401);
   assert.equal(deniedHead.body, null);
   const openStatus = await (await worker.fetch(req(api + "/status"), { RP_SYNC_PASSWORD: env.RP_SYNC_PASSWORD, H3_CARD_CODE: env.H3_CARD_CODE }, ctx)).json();
-  assert.deepEqual(openStatus, { authRequired: false, authenticated: true, cardConfigured: true, r2Enabled: false, addonVersion: ADDON_VERSION });
+  assert.deepEqual(openStatus, { authRequired: false, authenticated: true, cardConfigured: true, serverCardConfigured: true, r2Enabled: false, addonVersion: ADDON_VERSION });
 
   const login = await run(api + "/auth", jsonBody({ passphrase: env.H3_ACCESS_TOKEN }));
   assert.equal(login.status, 200);
@@ -523,7 +523,13 @@ test("Worker public routes, auth cookie, protected routes, logout and R2 media",
   assert.match(logout.headers.get("Set-Cookie"), /HttpOnly; SameSite=Lax; Max-Age=0; Secure/);
   assert.deepEqual(await logout.json(), { authenticated: false });
   const noConfig = await worker.fetch(req(api + "/status"), {}, ctx);
-  assert.deepEqual(await noConfig.json(), { ...expected, authRequired: false, authenticated: true, cardConfigured: false, r2Enabled: false });
+  assert.deepEqual(await noConfig.json(), { ...expected, authRequired: false, authenticated: true, cardConfigured: false, serverCardConfigured: false, r2Enabled: false });
+  const headerCardStatus = await (await worker.fetch(req(api + "/status", { headers: { "X-H3-Card-Code": "client-card-xyz" } }), {}, ctx)).json();
+  assert.equal(headerCardStatus.cardConfigured, true);
+  assert.equal(headerCardStatus.serverCardConfigured, false);
+  const saveCardRes = await worker.fetch(req(api + "/card", jsonBody({ cardCode: "client-card-xyz" })), {}, ctx);
+  assert.equal(saveCardRes.status, 200);
+  assert.match(saveCardRes.headers.get("Set-Cookie") || "", /__h3_card=/);
 });
 
 test("H3 job routes create, poll with waitUntil, cancel, fall back to R2 after expiry, persist and delete", async (t) => {

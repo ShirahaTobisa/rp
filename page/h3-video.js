@@ -148,7 +148,11 @@
     }
     .ref img { width: 100%; height: 100%; object-fit: cover; }
     .ref-placeholder { display: grid; place-items: center; height: 100%; color: var(--muted); }
-    .ref-number { position: absolute; inset: auto 4px 4px; font-size: 12px; padding: 2px 4px; }
+    .ref-number { position: absolute; inset: auto 4px 4px; font-size: 11px; line-height: 1.25; padding: 2px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card-box { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); margin-bottom: 4px; }
+    .card-row { display: flex; gap: 7px; align-items: center; }
+    .card-row input { flex: 1 1 auto; }
+    .card-summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .ref-number, .remove { color: white; background: #131a1edb; border-radius: 6px; }
     .remove { position: absolute; inset: 0 0 auto auto; }
     .remove:focus-visible { outline-offset: -3px; }
@@ -212,6 +216,19 @@
               <button id="library-tab" type="button" role="tab" aria-controls="library" aria-selected="false" tabindex="-1">成片</button>
             </div>
             <section id="compose" role="tabpanel" aria-labelledby="compose-tab">
+              <div class="card-box" id="card-box">
+                <div class="card-summary" id="card-summary" hidden>
+                  <span class="hint" id="card-status-text">已配置 H3 卡密</span>
+                  <button class="secondary" id="edit-card" type="button">修改卡密</button>
+                </div>
+                <div id="card-editor">
+                  <label for="card-code">H3 卡密</label>
+                  <div class="card-row">
+                    <input id="card-code" type="password" placeholder="粘贴你的 H3 卡密" autocomplete="off">
+                    <button class="primary" id="save-card" type="button">保存</button>
+                  </div>
+                </div>
+              </div>
               <form id="job-form">
                 <label for="preset">视频预设</label>
                 <select id="preset" required></select>
@@ -259,6 +276,17 @@
   const notice = $("#notice");
   const unlockForm = $("#unlock");
   const passphrase = $("#passphrase");
+  const cardSummary = $("#card-summary");
+  const cardStatusText = $("#card-status-text");
+  const cardEditor = $("#card-editor");
+  const cardInput = $("#card-code");
+  const saveCardBtn = $("#save-card");
+  const editCardBtn = $("#edit-card");
+  const cardKey = "rph-h3-card-v1";
+  let localCard = "";
+  try { localCard = (localStorage.getItem(cardKey) || "").trim(); } catch {}
+  let editingCard = false;
+  let cardCookieSynced = false;
   const jobForm = $("#job-form");
   const presetInput = $("#preset");
   const prompt = $("#prompt");
@@ -327,6 +355,7 @@
   async function request(path, options = {}) {
     const headers = new Headers(options.headers || undefined);
     headers.set("X-H3-Client", "1");
+    if (localCard) headers.set("X-H3-Card-Code", localCard);
     const response = await fetch("/__h3/api" + path, { credentials: "same-origin", ...options, headers });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -352,12 +381,70 @@
     });
   }
 
+  function renderCardBox() {
+    const hasCard = Boolean(localCard || status?.cardConfigured);
+    const showEditor = editingCard || !hasCard;
+    cardSummary.hidden = showEditor;
+    cardEditor.hidden = !showEditor;
+    if (hasCard) {
+      cardStatusText.textContent = localCard
+        ? "H3 卡密：本地已保存（" + (localCard.length > 8 ? localCard.slice(0, 4) + "••••" + localCard.slice(-4) : "已填") + "）"
+        : "H3 卡密：服务端已配置";
+    }
+  }
+
+  async function saveCardCode() {
+    const next = cardInput.value.trim();
+    localCard = next;
+    try {
+      if (next) localStorage.setItem(cardKey, next);
+      else localStorage.removeItem(cardKey);
+    } catch {}
+    saveCardBtn.disabled = true;
+    showNotice("");
+    try {
+      await post("/card", { cardCode: next });
+      cardCookieSynced = true;
+      editingCard = false;
+      presetChoices = [];
+      cardInput.value = "";
+      status = await request("/status");
+      renderCardBox();
+      if (status.cardConfigured) {
+        showNotice("卡密已保存，正在加载预设…");
+        await prepareWorkspace();
+        if (presetChoices.length) showNotice("已连接 H3，可以直接生成视频。");
+      } else {
+        presetInput.replaceChildren();
+        renderComposer();
+        showNotice("已清除本地卡密。");
+      }
+    } catch (error) {
+      showNotice(error.message, true);
+    } finally {
+      saveCardBtn.disabled = false;
+      renderCardBox();
+    }
+  }
+
+  saveCardBtn.addEventListener("click", saveCardCode);
+  cardInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); void saveCardCode(); }
+  });
+  editCardBtn.addEventListener("click", () => {
+    editingCard = true;
+    cardInput.value = localCard;
+    renderCardBox();
+    cardInput.focus();
+  });
+
   function showAccess() {
     const needsUnlock = Boolean(status?.authRequired && !status.authenticated);
     $("#loading").hidden = Boolean(status);
     $("#retry").hidden = true;
     unlockForm.hidden = !needsUnlock;
     $("#workspace").hidden = !status || needsUnlock;
+    renderCardBox();
     if (needsUnlock) {
       videoObserver.disconnect();
       for (const video of ui.querySelectorAll("video[src]")) {
@@ -389,6 +476,10 @@
       }
       showAccess();
       if (status.authenticated) {
+        if (localCard && !cardCookieSynced) {
+          cardCookieSynced = true;
+          void post("/card", { cardCode: localCard }).catch(() => { cardCookieSynced = false; });
+        }
         schedulePoll(0);
         if (dialog.open) void prepareWorkspace();
       }
@@ -408,8 +499,9 @@
       schedulePoll();
       return refreshLibrary(true);
     }
-    if (!status?.cardConfigured) {
-      showNotice("H3 服务尚未配置，请联系管理员。", true);
+    if (!status?.cardConfigured && !localCard) {
+      renderCardBox();
+      showNotice("请先在上方粘贴你的 H3 卡密并点「保存」。", true);
       return;
     }
     if (presetChoices.length || presetRequest) return presetRequest;
