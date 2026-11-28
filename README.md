@@ -77,9 +77,9 @@
 
 ### 启用 H3 视频
 
-在 Cloudflare Pages 项目的「设置 → 变量和机密」为 Production 新增加密变量 `H3_CARD_CODE`，填入 H3 卡密并重新部署。H3 复用 `RP_SYNC_R2` 和 `RP_SYNC_PASSWORD`，已解锁同步的浏览器会自动尝试解锁视频抽屉。
+在 Cloudflare Pages 项目的「设置 → 变量和机密」为 Production 新增加密变量 `H3_CARD_CODE`，填入 H3 卡密并重新部署。H3 复用 `RP_SYNC_R2`，默认免口令直接可用。
 
-`H3_ACCESS_TOKEN` 可单独覆盖视频口令。付费生成入口与视频库沿用站点的免密行为，部署公网服务时请设置访问密码。需要切换 H3 上游时，可选用 `H3_BASE_URL` 覆盖下方的默认配置。
+如需给 H3 视频单独加访问口令，可额外配置 `H3_ACCESS_TOKEN`。需要切换 H3 上游时，可选用 `H3_BASE_URL` 覆盖下方的默认配置。
 
 ### 配置（page/config.json）
 

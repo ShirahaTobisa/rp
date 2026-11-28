@@ -24,7 +24,7 @@ globalThis.HTMLRewriter = HTMLRewriter;
 
 const origin = "https://worker.example";
 const api = "/__h3/api";
-const env = { RP_SYNC_PASSWORD: "pass + phrase", H3_CARD_CODE: "card-secret-123", H3_BASE_URL: "https://h3.coolhs.com" };
+const env = { H3_ACCESS_TOKEN: "pass + phrase", RP_SYNC_PASSWORD: "sync-only-pass", H3_CARD_CODE: "card-secret-123", H3_BASE_URL: "https://h3.coolhs.com" };
 const id = 42;
 const mediaPath = "/__h3/media/" + id;
 const bytes = new TextEncoder().encode("0123456789");
@@ -114,7 +114,7 @@ const settleAddon = () => new Promise((resolve) => setImmediate(resolve));
 
 function withAuth(init = {}) {
   const headers = new Headers(init.headers);
-  headers.set("x-rp-sync-password", env.RP_SYNC_PASSWORD);
+  headers.set("x-rp-sync-password", env.H3_ACCESS_TOKEN);
   return { ...init, headers };
 }
 
@@ -500,11 +500,14 @@ test("Worker public routes, auth cookie, protected routes, logout and R2 media",
   const deniedHead = await run(mediaPath, { method: "HEAD" });
   assert.equal(deniedHead.status, 401);
   assert.equal(deniedHead.body, null);
-  const login = await run(api + "/auth", jsonBody({ passphrase: env.RP_SYNC_PASSWORD }));
+  const openStatus = await (await worker.fetch(req(api + "/status"), { RP_SYNC_PASSWORD: env.RP_SYNC_PASSWORD, H3_CARD_CODE: env.H3_CARD_CODE }, ctx)).json();
+  assert.deepEqual(openStatus, { authRequired: false, authenticated: true, cardConfigured: true, r2Enabled: false, addonVersion: ADDON_VERSION });
+
+  const login = await run(api + "/auth", jsonBody({ passphrase: env.H3_ACCESS_TOKEN }));
   assert.equal(login.status, 200);
   const setCookie = login.headers.get("Set-Cookie");
   assert.match(setCookie, /Path=\/__h3; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure/);
-  assert.ok(!setCookie.includes(env.RP_SYNC_PASSWORD));
+  assert.ok(!setCookie.includes(env.H3_ACCESS_TOKEN));
   const cookie = setCookie.split(";")[0];
   assert.ok(cookie.startsWith(AUTH_COOKIE_NAME + "=v1."));
   const headers = { Cookie: "other=1; " + cookie };
@@ -555,7 +558,7 @@ test("H3 job routes create, poll with waitUntil, cancel, fall back to R2 after e
     if (pathname.endsWith("/poster")) return new Response(bytes, { headers: { "Content-Type": "image/webp", "Content-Length": "10" } });
     if (init.method === "DELETE") return new Response(null, { status: deleteFailed ? 500 : 404 });
     if (expired) return new Response(env.H3_CARD_CODE, { status: 404 });
-    return Response.json({ job: { ...done, progress: encodeURIComponent(env.RP_SYNC_PASSWORD), error: env.H3_CARD_CODE, extra: env.H3_CARD_CODE } });
+    return Response.json({ job: { ...done, progress: encodeURIComponent(env.H3_ACCESS_TOKEN), error: env.H3_CARD_CODE, extra: env.H3_CARD_CODE } });
   });
   assert.ok((await (await run(api + "/presets")).json()).presets.length > 0);
   const created = await run(api + "/jobs", jsonBody({ preset: waiting.preset, prompt: waiting.prompt, idempotencyKey: "same-draft", ignored: true }));

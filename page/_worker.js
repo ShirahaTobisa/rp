@@ -1737,7 +1737,7 @@ async function h3(request, env, ctx, url) {
     const { pathname: path, origin } = url;
     const { method } = request;
     const bucket = env.RP_SYNC_R2;
-    const h3Pass = String(env.H3_ACCESS_TOKEN || env.RP_SYNC_PASSWORD || '').trim();
+    const h3Pass = String(env.H3_ACCESS_TOKEN || '').trim();
     const card = String(env.H3_CARD_CODE || '').trim();
     const redact = h3Redactor(env);
     const reply = (value, status = 200, cookie) => {
