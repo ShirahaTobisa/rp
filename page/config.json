@@ -7,5 +7,6 @@
       "generatePath": "/v1/images/generations",
       "defaultModel": "nai-diffusion-4-5-full"
     }
-  }
+  },
+  "video": { "h3": { "base": "https://h3.coolhs.com" } }
 }

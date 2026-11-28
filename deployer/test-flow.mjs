@@ -269,7 +269,7 @@ async function deploy(body, ip, path = '/api/deploy', mockInit) {
 
   // 上传增量：第二次部署不再上传资产
   ok(saved.uploadPayloads && saved.uploadPayloads.length === 1, '资产只上传一次（第二次增量跳过）', String(saved.uploadPayloads && saved.uploadPayloads.length));
-  ok(saved.uploadPayloads[0].length === 10, '10 个资产文件（不含 _worker.js）');
+  ok(saved.uploadPayloads[0].length === 11, '11 个资产文件（不含 _worker.js）');
 
   // 鉴权分离
   ok(saved.checkAuth.every(a => a === 'Bearer jwt-123') && saved.uploadAuth.every(a => a === 'Bearer jwt-123'), '资产端点用 upload JWT');
@@ -281,7 +281,7 @@ async function deploy(body, ip, path = '/api/deploy', mockInit) {
   ok(!!manifest, 'deployment multipart 含 manifest');
   ok(saved.deployRaw.includes(JSON.stringify(manifest) + '\r\n--'), 'manifest 部件后有 CRLF（服务端 multipart 严格解析必需）');
   const keys = Object.keys(manifest).sort();
-  ok(JSON.stringify(keys) === JSON.stringify(['/_headers', '/_routes.json', '/adapter/rp-hub-v2.js', '/client.js', '/config.json', '/core.js', '/gallery.html', '/gallery.js', '/images.js', '/sync.js']), 'manifest 键（含前导斜杠、无 _worker.js）');
+  ok(JSON.stringify(keys) === JSON.stringify(['/_headers', '/_routes.json', '/adapter/rp-hub-v2.js', '/client.js', '/config.json', '/core.js', '/gallery.html', '/gallery.js', '/h3-video.js', '/images.js', '/sync.js']), 'manifest 键（含前导斜杠、无 _worker.js）');
   ok(Object.values(manifest).every(h => /^[0-9a-f]{32}$/.test(h)), 'manifest 哈希格式');
   ok(saved.deployBranches[0] === null, '不含 branch 字段（API 会拒绝）');
   ok(saved.deployCommitDirty && saved.deployCommitDirty[0] === 'true', '含 commit_dirty=true');
@@ -458,7 +458,7 @@ async function deploy(body, ip, path = '/api/deploy', mockInit) {
     ok(!saved.patches, '更新：不改配置（密码保持用户已设值）');
     ok(saved.deployWorkers[0] === readFileSync(join(pageDir, '_worker.js'), 'utf8'), '更新：_worker.js 与仓库一致');
     const manifest = saved.deployManifests[0];
-    ok(!!manifest && JSON.stringify(Object.keys(manifest).sort()) === JSON.stringify(['/_headers', '/_routes.json', '/adapter/rp-hub-v2.js', '/client.js', '/config.json', '/core.js', '/gallery.html', '/gallery.js', '/images.js', '/sync.js']), '更新：manifest 键一致');
+    ok(!!manifest && JSON.stringify(Object.keys(manifest).sort()) === JSON.stringify(['/_headers', '/_routes.json', '/adapter/rp-hub-v2.js', '/client.js', '/config.json', '/core.js', '/gallery.html', '/gallery.js', '/h3-video.js', '/images.js', '/sync.js']), '更新：manifest 键一致');
     ok(!JSON.stringify(data).includes(TOKEN), '更新：响应不回显令牌');
     ok(calls.some(c => c.short === '/accounts/acc1/pages/projects/mod-up' && c.method === 'GET'), '更新：先探测项目配置');
   }

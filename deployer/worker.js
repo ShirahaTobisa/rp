@@ -133,6 +133,7 @@ const ASSETS = [
   { path: 'sync.js', ext: 'js', type: 'application/javascript' },
   { path: 'images.js', ext: 'js', type: 'application/javascript' },
   { path: 'gallery.js', ext: 'js', type: 'application/javascript' },
+  { path: 'h3-video.js', ext: 'js', type: 'application/javascript' },
   { path: 'adapter/rp-hub-v2.js', ext: 'js', type: 'application/javascript' },
   { path: 'config.json', ext: 'json', type: 'application/json' },
   { path: 'gallery.html', ext: 'html', type: 'text/html; charset=utf-8' },

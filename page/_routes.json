@@ -1,5 +1,5 @@
 {
   "version": 1,
   "include": ["/*"],
-  "exclude": ["/core.js", "/client.js", "/sync.js", "/images.js", "/gallery.js", "/gallery.html", "/config.json", "/adapter/*"]
+  "exclude": ["/core.js", "/client.js", "/sync.js", "/images.js", "/gallery.js", "/h3-video.js", "/gallery.html", "/config.json", "/adapter/*"]
 }

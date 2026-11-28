@@ -1,6 +1,6 @@
 # RP Hub 魔改版
 
-一个 Cloudflare Pages Worker 项目：反向代理 [RP-Hub](https://github.com/STA1N156/RP-Hub)（作者的酒馆类角色扮演前端），在不修改作者代码的前提下加入**云同步、R2 聊天图片托管、图片管理**等功能。
+一个 Cloudflare Pages Worker 项目：反向代理 [RP-Hub](https://github.com/STA1N156/RP-Hub)（作者的酒馆类角色扮演前端），加入**云同步、R2 聊天图片托管、图片管理和 H3 视频**。
 
 - **免服务器运维**：部署到 Cloudflare Pages 免费版即可，数据存在自己的 R2 桶里。
 - **数据自主**：聊天记录、角色卡、生成图片全部保存在自己的 Cloudflare 账号。
@@ -29,6 +29,12 @@
 - **生图门控**：跟随作者的"自动生图"世界书开关；关闭后新消息不再生图，已有图片照常显示。
 - **YNAI 中转**：生图密钥以 `YNAI-` 开头时自动走第三方中转；两个提供商共享同一内容寻址缓存，历史图片键稳定。
 
+### H3 视频
+
+从首页的「🎬 H3」、消息操作栏或插图的「动起来」打开视频抽屉。可带入剧情、参考图和角色头像，用 RP-Hub 已配置的当前模型或快速模型生成分镜，再提交给 H3。分镜请求从浏览器直连所选聊天 API。
+
+生成完成后，成片和可用封面自动归档到现有 R2。H3 上游任务三天后过期，已归档的成片仍可在视频库播放和下载。也可在视频库手动保存、重跑或删除任务。
+
 ### 适配脚本链（对作者改版的应对方式）
 
 作者前端变化时，**只需更新一个外部适配脚本**（可执行 JS，实现 `window.RPHubExternal` v2 契约），系统其余部分与接口契约保持不变：
@@ -37,7 +43,7 @@
 1. 外部适配脚本   ← page/config.json 的 adapter.externalUrl（如 GitHub Raw）
 2. 部署兜底脚本   ← page/adapter/rp-hub-v2.js（随部署发布，开箱即用）
 3. R2 last-good   ← 最近一次验证通过脚本的副本（外部源故障时兜底）
-→ 全部失败：主页只注入变更追踪，同步/图片显式报错
+→ 全部失败：主页保留变更追踪与 H3 视频入口，同步/图片显式报错
 ```
 
 ## 部署
@@ -54,29 +60,38 @@
 
 1. 创建一个 R2 桶。
 2. 创建 Pages 项目，构建输出目录设为 `page`，构建命令留空。
-3. 上传 [`page/`](page/) 目录的全部部署文件（`_worker.js`、`_routes.json`、`_headers`、`config.json`、`gallery.html`、`core.js`、`client.js`、`sync.js`、`images.js`、`gallery.js`、`adapter/rp-hub-v2.js`——共 11 个，保持 `adapter/` 子目录结构；`adapter/rp-hub.js` 是旧版契约存档，不参与部署，可不上传），或推送到仓库让 Pages 自动构建。
+3. 上传 [`page/`](page/) 目录的全部部署文件（`_worker.js`、`_routes.json`、`_headers`、`config.json`、`gallery.html`、`core.js`、`client.js`、`sync.js`、`images.js`、`gallery.js`、`h3-video.js`、`adapter/rp-hub-v2.js`，共 12 个）。保留 `adapter/` 子目录结构，`adapter/rp-hub.js` 可留作旧版契约存档。也可推送到仓库让 Pages 自动部署。
 4. 在项目设置里绑定 R2 桶为 `RP_SYNC_R2`。
 
 ### 访问密码（可选）
 
 设置环境变量 `RP_SYNC_PASSWORD` 后，站点打开时先显示验证锁页：输一次密码即可，之后同步与图片管理共用。不设置则免密开放——**公网部署建议设置**。
 
+### 启用 H3 视频
+
+在 Cloudflare Pages 项目的「设置 → 变量和机密」为 Production 新增加密变量 `H3_CARD_CODE`，填入 H3 卡密并重新部署。H3 复用 `RP_SYNC_R2` 和 `RP_SYNC_PASSWORD`，已解锁同步的浏览器会自动尝试解锁视频抽屉。
+
+`H3_ACCESS_TOKEN` 可单独覆盖视频口令。付费生成入口与视频库沿用站点的免密行为，部署公网服务时请设置访问密码。需要切换 H3 上游时，可选用 `H3_BASE_URL` 覆盖下方的默认配置。
+
 ### 配置（page/config.json）
 
 - `adapter.externalUrl`：外部适配脚本 URL，留空则使用部署兜底脚本。
 - `image.ynai`：YNAI 中转端点（base/modelsPath/generatePath/defaultModel）。
+- `video.h3.base` 设置 H3 上游地址，默认值为 `https://h3.coolhs.com`。
 
 ### 在线自检
 
 - 首页导航里出现"同步"和"图片管理"，设置中出现"固定生图"。
 - `GET /__rphub/adapter.json` 返回适配脚本链摘要：`{"ok":true,"origin":"external|bundled|last-good","sha256":"...","bytes":123}`；全部源失败时返回 503。
 - 上传少量数据，在另一个浏览器（或隐身窗口）恢复一次，数据一致。
+- 启用 H3 后访问 `GET /__h3/api/status`，确认 `cardConfigured` 和 `r2Enabled` 均为 `true`。
 
 ## 本地开发与测试
 
 ```text
 npm install
-npm test          # 全部回归（协议/端到端/图库/锚点审计/部署器）
+npm test          # 全部回归（协议/端到端/图库/H3/锚点审计/部署器）
+npm run h3        # H3 Worker 路由与 Shadow DOM 交互
 npm run scale     # 300MiB 规模模拟
 npm run serve     # 本地验收服务器（作者源站=内置仿真），浏览器打开 http://127.0.0.1:18791/
 # 真实线上版 fixture 作为作者源站：bash 用 RP_FIXTURE=1 npm run serve；

@@ -7,6 +7,7 @@
   "scripts": {
     "lint": "eslint .",
     "worker": "node tests/worker.mjs",
+    "h3": "node tests/h3-video.mjs",
     "client": "node tests/client.mjs",
     "adapter": "node tests/adapter.mjs",
     "sync": "node tests/sync.mjs",
@@ -18,7 +19,7 @@
     "deployer": "node deployer/test-blake3.mjs && node deployer/test-flow.mjs",
     "scale": "node --max-old-space-size=8192 tests/scale.mjs",
     "serve": "node tests/serve.mjs",
-    "test": "node tests/parity.mjs && node tests/worker.mjs && node tests/client.mjs && node tests/adapter.mjs && node tests/sync.mjs && node tests/images.mjs && node tests/gallery.mjs && node tests/roundtrip.mjs && node tests/author.mjs && node deployer/test-blake3.mjs && node deployer/test-flow.mjs"
+    "test": "node tests/parity.mjs && node tests/worker.mjs && node tests/h3-video.mjs && node tests/client.mjs && node tests/adapter.mjs && node tests/sync.mjs && node tests/images.mjs && node tests/gallery.mjs && node tests/roundtrip.mjs && node tests/author.mjs && node deployer/test-blake3.mjs && node deployer/test-flow.mjs"
   },
   "devDependencies": {
     "eslint": "^9.39.2",

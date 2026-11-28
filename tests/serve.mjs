@@ -2,6 +2,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import worker from '../page/_worker.js';
 // 原生 fetch 引用必须在任何 mock 覆盖之前捕获；RP_FIXTURE 的 CDN 回源依赖它走真网络。
@@ -9,9 +10,10 @@ const nativeFetch = globalThis.fetch;
 import { Bucket, Cache, FixedLengthStream, HTMLRewriter, context } from './platform.mjs';
 const require = createRequire(import.meta.url);
 const vue = await readFile(require.resolve('vue/dist/vue.global.prod.js'), 'utf8');
-const files = new Set(['core.js', 'client.js', 'sync.js', 'images.js', 'gallery.js', 'gallery.html', 'config.json', 'adapter/rp-hub-v2.js']);
+const files = new Set(['core.js', 'client.js', 'sync.js', 'images.js', 'gallery.js', 'h3-video.js', 'gallery.html', 'config.json', 'adapter/rp-hub-v2.js']);
 const bucket = new Bucket(), ctx = context();
 globalThis.FixedLengthStream = FixedLengthStream; globalThis.HTMLRewriter = HTMLRewriter; globalThis.caches = { default: new Cache() };
+crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(new Uint8Array(a), new Uint8Array(b));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1kAAAAASUVORK5CYII=', 'base64');
 await bucket.put('rp-images/characters/test/' + 'a'.repeat(64), png, { httpMetadata: { contentType: 'image/png' } });
 const author = `<!doctype html><html><head><meta charset="utf-8"><title>新版本地验收</title><script src="/vue.js"></script></head><body><div id="app"></div><script>

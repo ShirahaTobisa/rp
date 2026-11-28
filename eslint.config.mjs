@@ -33,7 +33,7 @@ const client = {
     IDBCursor: 'readonly', IDBTransaction: 'readonly', IDBKeyRange: 'readonly',
     Storage: 'readonly', MutationObserver: 'readonly', IntersectionObserver: 'readonly',
     requestAnimationFrame: 'readonly', queueMicrotask: 'readonly',
-    createImageBitmap: 'readonly', confirm: 'readonly', Option: 'readonly',
+    createImageBitmap: 'readonly', confirm: 'readonly', Option: 'readonly', Element: 'readonly', matchMedia: 'readonly',
     RPCore: 'readonly', RPClient: 'readonly', RPSync: 'readonly',
     RPHubExternal: 'readonly', RPH_SYNC_TRACKER: 'readonly',
     RPH_R2_OPEN_SYNC: 'readonly', RPH_MAGIC_FLUSH_IMAGES: 'readonly',
@@ -43,9 +43,9 @@ const client = {
 
 const node = {
     process: 'readonly', Buffer: 'readonly', console: 'readonly', performance: 'readonly',
-    setTimeout: 'readonly', clearTimeout: 'readonly', setInterval: 'readonly', clearInterval: 'readonly',
+    setTimeout: 'readonly', clearTimeout: 'readonly', setInterval: 'readonly', clearInterval: 'readonly', setImmediate: 'readonly', queueMicrotask: 'readonly',
     AbortController: 'readonly', AbortSignal: 'readonly',
-    URL: 'readonly', URLSearchParams: 'readonly', Blob: 'readonly',
+    URL: 'readonly', URLSearchParams: 'readonly', Blob: 'readonly', FormData: 'readonly',
     TextEncoder: 'readonly', TextDecoder: 'readonly',
     Request: 'readonly', Response: 'readonly', Headers: 'readonly',
     ReadableStream: 'readonly', WritableStream: 'readonly', TransformStream: 'readonly',
@@ -59,6 +59,6 @@ const node = {
 export default [
     { ignores: ['node_modules/**', '**/*.json', '**/*.html'] },
     { files: ['page/_worker.js', 'deployer/worker.js'], languageOptions: { ecmaVersion: 'latest', sourceType: 'module', globals: workerd }, rules: gate },
-    { files: ['page/core.js', 'page/client.js', 'page/sync.js', 'page/images.js', 'page/gallery.js', 'page/adapter/**/*.js'], languageOptions: { ecmaVersion: 'latest', sourceType: 'script', globals: client }, rules: gate },
+    { files: ['page/core.js', 'page/client.js', 'page/sync.js', 'page/images.js', 'page/gallery.js', 'page/h3-video.js', 'page/adapter/**/*.js'], languageOptions: { ecmaVersion: 'latest', sourceType: 'script', globals: client }, rules: gate },
     { files: ['eslint.config.mjs', 'tests/**/*.mjs', 'deployer/test-*.mjs'], languageOptions: { ecmaVersion: 'latest', sourceType: 'module', globals: node }, rules: gate }
 ];

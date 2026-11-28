@@ -58,8 +58,9 @@ export class Bucket {
         if (condition instanceof Headers) {
             const none = condition.get('if-none-match'), match = condition.get('if-match');
             if (none && (none === '*' || none.split(',').map(s => s.trim()).includes(meta.httpEtag)) || match && match !== '*' && match !== meta.httpEtag) return meta;
-        }
-        return { ...meta, body: new Response(entry.bytes).body };
+        } else if (condition?.etagMatches && condition.etagMatches !== meta.etag) return meta;
+        const { offset = 0, length = entry.bytes.length - offset } = options.range || {};
+        return { ...meta, body: new Response(entry.bytes.subarray(offset, offset + length)).body };
     }
     async delete(keys) {
         this.check('delete', String(keys));

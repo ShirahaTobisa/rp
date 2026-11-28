@@ -18,7 +18,7 @@
 1. 外部适配脚本   ← page/config.json 的 adapter.externalUrl（env RPHUB_ADAPTER_URL 可覆盖）
 2. 部署兜底脚本   ← page/adapter/rp-hub-v2.js（开箱即用）
 3. R2 last-good   ← rp-adapter/last-good-script-v2.js（最近一次验证通过的副本）
-→ 全部失败：主页只注入协议内核与变更追踪，同步/图片显式报错
+→ 全部失败：主页仍注入协议内核、变更追踪与 H3 视频入口，同步/图片显式报错
 ```
 
 - 外部脚本必定优先：Worker 拉取（10s 超时、512KiB 上限、成功缓存 30s/失败 5s、按源 URL 键控），经 ASSETS 内联注入主页。**作者改版后的维护动作只有一个**：写新脚本 → 传到外部源，刷新即生效。
@@ -48,7 +48,7 @@
 - 写新脚本的规范：锚点全集中在头部 `ANCHORS`；UI 安装经 MutationObserver + reconcile，每步独立容错；**flush 无法确认作者保存完成必须拒绝**；上下文探测失败返回 null（图片退化、同步不受影响）。
 - 作者自己的 cloud-backup（键控式云端备份）与本项目并存不冲突。
 
-注入顺序：core.js → client.js（事务日志/写屏障）→ 适配脚本（内联）→ images.js → sync.js（后两者 defer）。
+注入顺序为 core.js → client.js（事务日志/写屏障）→ 适配脚本（内联）→ images.js → sync.js → h3-video.js。最后三个脚本使用 defer。
 
 ## 3. 同步协议 v2（`rp-sync/v2/`）
 
@@ -126,10 +126,16 @@ end:<db>                → databaseEnd 标记
 - **聊天卡片恒显原图**（懒加载 IntersectionObserver）；图库页自带按需缩略图回填（480px WebP，并发 3），与聊天互不影响。
 - ynai 端点只认 `page/config.json`，缺失时显式 503。
 
+### H3 视频
+
+- 首页加载独立的 `h3-video.js`。Shadow DOM 抽屉从聊天 DOM 读取剧情和参考图，分镜编译通过浏览器直接请求 RP-Hub 已配置的聊天 API。
+- `/__h3/api/*` 使用 `RP_SYNC_PASSWORD` 或 `H3_ACCESS_TOKEN` 鉴权。媒体请求可使用 30 天签名 Cookie。写请求校验来源，`H3_CARD_CODE` 由 Worker 用于 H3 上游鉴权。
+- 复用 `RP_SYNC_R2`，键位于 `rp-h3/jobs/<id>/`。任务状态触发后台写入视频和可用封面，最后写 `meta.json`。删除先写 `deleted`，迟到的后台写入也会被清理。媒体从 R2 优先流式读取，支持 Range，已保存任务可在 H3 上游过期后通过 R2 元数据恢复。
+
 ## 5. 测试
 
 ```text
-npm test          # parity + worker(48) + client + adapter + sync + images + roundtrip + author(46)
+npm test          # 协议、Worker、前端、H3、锚点和部署器回归
 npm run scale     # 300MiB 规模（RP_MIB 可调）
 npm run serve     # 本地验收服务器；RP_FIXTURE=1 时作者源站=真实作者线上版 fixture
 npm run lint      # ESLint 死代码门禁
@@ -148,6 +154,7 @@ npm run lint      # ESLint 死代码门禁
 | `tests/gallery.mjs` | 真实 gallery.html+js 端到端：认证门、分组限量渲染、搜索、查看器翻页、乐观删除、15/批分块 |
 | `tests/scale.mjs` | 300MiB：分片数、耗时、无变化零压缩、增量 |
 | `tests/serve.mjs` | 真实浏览器验收服务器（内存 R2）；`RP_FIXTURE=1` 切换真实作者 fixture |
+| `tests/h3-video.mjs` | H3 鉴权、上传、任务、R2 持久化与 Range，以及抽屉、同源参考图和直连聊天模型 |
 | `deployer/test-*.mjs` | blake3 官方向量 + 部署全流程（multipart 形状、isMod 校验、重试、更新拒绝非魔改版）；已并入 `npm test` 链 |
 
 测试基建：`tests/platform.mjs`（内存 R2 桶——含定长流与条件写拒绝语义、Cache、FixedLengthStream、HTMLRewriter 桩）。
@@ -155,7 +162,7 @@ npm run lint      # ESLint 死代码门禁
 ## 6. 维护约定
 
 - Worker 单文件、无构建、无 import/顶层 await；代理超时 = 8s 响应头 + 30s 正文空闲（bodyIdleGuard，proxy 与 /cdn/ 共用），慢线路长正文不断流。
-- `page/` 是唯一发布正本（11 文件，其中 `adapter/rp-hub.js` 为旧版契约存档、不参与部署）；手动部署上传其余 10 个。
+- `page/` 包含 12 个部署文件及旧版契约存档 `adapter/rp-hub.js`。手动部署上传这 12 个文件。
 - Worker 里的静态资产分支（`/core.js` 等直供）生产环境不可达——`_routes.json` 已把这些路径排除给 Pages 静态服务 + `_headers`；该分支仅供本地测试（tests 仿真 ASSETS 无 _routes 概念）与 _routes 配错时的兜底。
 - CDN 兜底（`/cdn/<主机>/<路径>`）：白名单 `cdn.jsdelivr.net`/`unpkg.com`/`cdn.tailwindcss.com`（TTL 24h/24h/5min），三个 HTML 入口（/、/character、/novel）的 script src 与 stylesheet href 一律改写为同源路径——作者页硬编码境外 CDN，jsdelivr 在部分网络间歇 RST 会杀死 Vue 挂载（白屏）。注入（core/client/adapter/images/sync）仍只发生在主页。新增作者 CDN 依赖时在 `CDN_HOSTS` 表加一行即可。
 - 改同步协议必须同时改 `page/_worker.js` 与 `page/core.js`，跑 `npm test`（parity 会拦双写漂移）；往 `page/` 增删部署文件必须同步 `deployer/worker.js` 的 ASSETS 清单（parity 第 7 节双向锁死）。
