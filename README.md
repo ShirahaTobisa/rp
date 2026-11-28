@@ -99,10 +99,15 @@ npm run serve     # 本地验收服务器（作者源站=内置仿真），浏�
 npm run lint      # 死代码门禁
 ```
 
-## 许可
+## 来源与协议
 
-见 [LICENSE](LICENSE)（CC BY-NC 4.0）。作者前端版权归 [STA1N156/RP-Hub](https://github.com/STA1N156/RP-Hub) 原作者。
+- **基座仓库**：本仓库 Fork 并基于 [cy-2-u/rp](https://github.com/cy-2-u/rp)（RP Hub 魔改版，提供云同步、R2 图片托管、图库、CDN 兜底与一键部署器）二次开发，在其基础上新增 H3 视频生成、R2 成片归档与对话模型分镜功能。
+- **原版前端**：反向代理的原版角色扮演前端来自 [STA1N156/RP-Hub](https://github.com/STA1N156/RP-Hub)，版权归原作者 STA1N156 所有。
+- **开源协议（禁止商用）**：本项目严格遵循 **[CC BY-NC 4.0（知识共享 署名-非商业性使用 4.0 国际许可协议）](LICENSE)**。
+  - **必须署名**：分享或二次修改时必须保留上述原作者与上游仓库链接，并标明所作修改。
+  - **禁止商业用途**：明确禁止任何形式的商业化使用（包括但不限于作为收费服务提供、打包进付费产品售卖、植入广告盈利等）。
 
 ## 致谢
 
-- [RP-Hub](https://github.com/STA1N156/RP-Hub) —— 原项目作者
+- [cy-2-u/rp](https://github.com/cy-2-u/rp) —— RP Hub 魔改版基座作者
+- [STA1N156/RP-Hub](https://github.com/STA1N156/RP-Hub) —— RP-Hub 原项目作者
