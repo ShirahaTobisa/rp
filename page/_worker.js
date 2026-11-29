@@ -656,14 +656,16 @@ async function proxy(request, env, ctx, url) {
     const path = url.pathname === '/' ? 'index.html' : ['character', 'novel'].includes(url.pathname.slice(1)) ? url.pathname.slice(1) + '/index.html' : url.pathname.slice(1);
     const target = new URL(path, AUTHOR);
     target.search = url.search;
+    const home = path === 'index.html';
+    const inject = home && url.searchParams.get('vanilla') !== '1';
+    if (home && target.searchParams.has('vanilla')) target.searchParams.delete('vanilla');
     // 作者的 ?v=Date.now() 不参与边缘缓存键，避免每次刷新穿透。
     const cacheUrl = new URL(url.origin + '/__cache/author/' + path);
-    const query = new URLSearchParams(url.search);
+    const query = new URLSearchParams(target.search);
     query.delete('v'); cacheUrl.search = query.toString();
     const cache = globalThis.caches?.default;
     const cacheKey = new Request(cacheUrl);
-    const home = path === 'index.html';
-    const adapterPromise = home && request.method === 'GET' ? adapter(env, ctx).catch(() => null) : Promise.resolve(null);
+    const adapterPromise = inject && request.method === 'GET' ? adapter(env, ctx).catch(() => null) : Promise.resolve(null);
     const headers = new Headers(request.headers);
     for (const key of ['host', 'cookie', 'authorization', 'x-rp-sync-password']) headers.delete(key);
     let response = request.method === 'GET' ? await cache?.match(cacheKey) : null;
@@ -682,7 +684,6 @@ async function proxy(request, env, ctx, url) {
     if (!response.ok || !h.get('content-type')?.includes('text/html')) return new Response(response.body, { status: response.status, headers: h });
     // 注入只限主页；CDN 改写覆盖全部三个 HTML 入口——工坊页同样硬依赖境外 CDN，
     // 不改写时 jsdelivr RST 在 /character、/novel 照样白屏。
-    const inject = home;
     const rewrite = home || path === 'character/index.html' || path === 'novel/index.html';
     if (!inject && !rewrite) return new Response(response.body, { status: response.status, headers: h });
     const selected = inject ? await adapterPromise : null;
@@ -1881,10 +1882,10 @@ function h3Redactor(env, extra) {
     return value => value.replace(pattern, '[已隐藏]');
 }
 
-async function readH3Json(request) {
+async function readH3Json(request, limit = 256 * 1024) {
     let data;
     try {
-        data = await readJson(request, 256 * 1024);
+        data = await readJson(request, limit);
     } catch (error) {
         if (error.status === 413) throw new H3ApiError(413, 'request_too_large', 'JSON 请求超出大小限制');
     }
@@ -2153,6 +2154,43 @@ async function h3(request, env, ctx, url) {
             return reply({ authenticated: !h3Pass }, 200, h3AuthCookie('', secure));
         }
         if (!await h3Authorized(request, h3Pass, origin)) return errorReply(401, 'unauthorized', '请先输入访问口令');
+
+        if (method === 'POST' && path === '/__h3/api/chat-proxy') {
+            const { endpoint, apiKey = '', payload } = await readH3Json(request, 4 * 1024 * 1024);
+            if (typeof endpoint !== 'string' || !endpoint.trim()) return errorReply(400, 'invalid_endpoint', '请填写分镜接口地址');
+            const parsed = assertSafeExternalImageUrl(endpoint);
+            if (parsed.href.includes('#') || parsed.origin === origin) return errorReply(400, 'invalid_endpoint', '分镜接口不能包含片段或指向本站');
+            if (typeof apiKey !== 'string' || apiKey.length > 512 || /[\r\n\0]/.test(apiKey)) {
+                return errorReply(400, 'invalid_api_key', '分镜 API 密钥格式无效');
+            }
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return errorReply(400, 'invalid_payload', '分镜请求需要 JSON 对象');
+            const key = apiKey.trim();
+            const res = await fetch(parsed.href, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) },
+                body: JSON.stringify(payload),
+                redirect: 'manual',
+                signal: AbortSignal.timeout(150_000)
+            });
+            if (h3Redirect(res.status)) {
+                await res.body?.cancel();
+                return errorReply(502, 'proxy_redirect_blocked', '分镜转发不支持跨站重定向，请填写最终接口地址');
+            }
+            const type = res.headers.get('content-type') || 'application/json; charset=utf-8';
+            const isJson = /^[^;]+[+/]json\b/i.test(type);
+            let body = res.body;
+            if (!res.ok && body && (isJson || /^text\/(?!event-stream\b)/i.test(type))) {
+                const proxyRedact = h3Redactor(env, key || cookieCard || envCard);
+                const errBlob = await collectBlob(readChunks(body), 256 * 1024, () =>
+                    new H3ApiError(502, 'proxy_error_too_large', '上游错误响应过大')).catch(() => null);
+                const detail = errBlob ? await errBlob.text() : '';
+                if (isJson && detail) {
+                    try { body = JSON.stringify(JSON.parse(detail), (_, value) => typeof value === 'string' ? proxyRedact(value) : value); }
+                    catch { body = proxyRedact(detail); }
+                } else body = proxyRedact(detail);
+            }
+            return new Response(body, { status: res.status, headers: { 'content-type': type, 'cache-control': 'no-store' } });
+        }
 
         const defaultBaseUrl = await resolveDefaultBase();
         if ((path === '/__h3/api/config' || path === '/__h3/api/card') && (method === 'POST' || method === 'DELETE')) {

@@ -294,6 +294,14 @@ check(html.includes('<script src="/cdn/cdn.jsdelivr.net/npm/sortablejs@latest/So
 check(html.includes('<script src="/cdn/cdn.tailwindcss.com/">'), 'tailwind src rewritten to same-origin /cdn/');
 check(html.includes('https://fonts.googleapis.com'), 'non-script CDN links untouched');
 check(!outbound.some(({ url }) => url.startsWith('https://cdn.jsdelivr.net')), 'html render itself never fetches CDN');
+await ctx.drain();
+const beforeVanilla = outbound.length;
+const vanilla = await call('/?vanilla=1');
+const vanillaHtml = await vanilla.text();
+check(vanilla.headers.get('cache-control') === 'no-store', 'vanilla HTML is not stored by the browser');
+check(!/\/(?:core|client|images|sync|h3-video)\.js|RPHubExternal|rel="icon"/.test(vanillaHtml), 'vanilla skips all extension injection');
+check(vanillaHtml.includes('src="/cdn/unpkg.com/vue@3/dist/vue.global.prod.js"'), 'vanilla keeps CDN rewriting');
+check(outbound.length === beforeVanilla, 'vanilla reuses the raw author cache entry');
 // 工坊页：注入仍只限主页（那边没有聊天数据），但 CDN 改写必须覆盖——jsdelivr RST 在
 // /character、/novel 同样白屏。stylesheet link 也要改写（daisyui 同在 jsdelivr）。
 const workshop = await (await call('/character')).text();

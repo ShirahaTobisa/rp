@@ -13,6 +13,7 @@ w.RPHubStorage = { setStoredValue: async (key, value) => saved.push([key, value]
 const isConversationBusy = w.isConversationBusy = w.Vue.ref(false);
 const chatHistory = w.chatHistory = w.Vue.ref([{ content: 'image###night, blue sky###' }]);
 const worldInfo = w.worldInfo = w.Vue.ref([]);
+const presets = w.presets = w.Vue.ref(null);
 const requests = [];
 let task;
 let failNext = true;
@@ -38,7 +39,7 @@ Vue.createApp({ setup() {
     Vue.watch(signal, () => { const debouncedSave = setTimeout(() => RPHubStorage.setStoredValue('settings', signal.value), 60000); });
     Vue.watch(signal, () => { const scheduleChatHistorySave = setTimeout(() => RPHubStorage.setStoredValue('chat', signal.value), 60000); });
     Vue.onMounted(async () => {});
-    return { settings, currentCharacter, currentStoryBranch, user, chatHistory, worldInfo, chatContainer, isConversationBusy };
+    return { settings, currentCharacter, currentStoryBranch, user, chatHistory, worldInfo, presets, chatContainer, isConversationBusy };
 }, template: '<div ref="chatContainer"><div data-chat-index="0"><div class="generated-image-card" data-image-request="/api/rp-image?tag=night%2C%20blue%20sky&amp;steps=28"><img><span class="generated-image-progress-label"></span><button type="button" class="generated-image-reroll">重绘</button></div></div></div>' }).mount('#app');
 signal.value = 1;
 `);
@@ -95,8 +96,36 @@ worldInfo.value = [
     { content: 'The docks are quiet.' }
 ];
 assert.equal(h3.worldInfo(), 'Harbor：Fog rolls in.\nThe docks are quiet.');
-worldInfo.value = ['a', 'b', 'c'].map(letter => ({ content: letter.repeat(300) }));
-assert.equal(h3.worldInfo(), 'a'.repeat(260) + '\n' + 'b'.repeat(260) + '\n' + 'c'.repeat(78));
+worldInfo.value = [
+    { content: 'General lore' },
+    { key: 'palace，throne', content: 'Royal court' },
+    { keys: ['  harbor ', ''], content: '<b>Foggy pier</b>' },
+    { keywords: ' sea; port\n', content: 'Fishing boats' },
+    { keys: ['unused'], constant: true, content: 'Permanent rule' },
+    { enabled: false, constant: true, content: 'Disabled rule' }
+];
+assert.equal(h3.worldInfo('HARBOR to the sea'), 'Permanent rule\nFoggy pier\nFishing boats\nGeneral lore');
+assert.equal(h3.worldInfo(), 'Permanent rule\nGeneral lore\nRoyal court\nFoggy pier\nFishing boats');
+worldInfo.value = Array.from('abcdef', letter => ({ content: letter.repeat(430) }));
+assert.equal(h3.worldInfo('harbor'), ['a', 'b', 'c', 'd'].map(letter => letter.repeat(400)).join('\n') + '\n' + 'e'.repeat(396));
+
+assert.equal(h3.presets(), null);
+assert.equal(h3.presetList(), null);
+presets.value = [
+    { id: 42, name: 'Style', content: ' Film grain. h3video###\nprivate card\n### ' },
+    { name: 'Disabled', enabled: false, content: 'Omit this.' },
+    { name: 'H3 视频分镜', enabled: true, content: 'Recursive prompt.' },
+    { name: 'Empty', content: 'h3video###remove this###' },
+    { content: 'Unlabelled.' }
+];
+assert.deepEqual(structuredClone(h3.presetList()), [
+    { key: '42', name: 'Style', enabled: true, content: 'Film grain.' },
+    { key: 'Disabled', name: 'Disabled', enabled: false, content: 'Omit this.' },
+    { key: '4', name: '预设 5', enabled: true, content: 'Unlabelled.' }
+]);
+assert.equal(h3.presets(), '[Style] Film grain.\n\nUnlabelled.');
+presets.value = [{ content: 'a'.repeat(6500) }];
+assert.equal(h3.presets(), 'a'.repeat(6000));
 
 chatHistory.value = [
     { content: 'Oldest' },

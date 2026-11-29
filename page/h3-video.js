@@ -326,6 +326,9 @@
       display: grid; align-content: start; grid-auto-rows: max-content; gap: 6px;
       max-height: 240px; overflow: auto;
     }
+    #rp-presets-panel { display: grid; gap: 5px; min-width: 0; }
+    #rp-presets-list { display: grid; align-content: start; grid-auto-rows: max-content; gap: 5px; max-height: 160px; overflow: auto; }
+    #rp-presets-list .dlg-item { grid-template-columns: auto minmax(0, 1fr) auto auto; overflow-wrap: anywhere; }
     .dlg-item {
       display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 3px 6px;
       min-height: 44px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 8px;
@@ -352,6 +355,13 @@
     details.fold > summary::after { content: "▸"; color: var(--muted); font-size: 12px; transition: transform .15s ease; }
     details.fold[open] > summary::after { transform: rotate(90deg); }
     .fold-body { margin-top: 9px; display: grid; gap: 8px; min-width: 0; }
+    #profile-variant { width: auto; max-width: 100%; min-height: 32px; font-size: 12.5px; }
+    #profile-slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; align-content: start; grid-auto-rows: max-content; }
+    .profile-slot { display: grid; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; text-align: center; font-size: 12px; }
+    .profile-thumb { display: block; width: 100%; height: 58px; object-fit: cover; background: var(--field); border-radius: 5px; }
+    .profile-slot .row { justify-content: center; gap: 3px; }
+    .profile-slot .btn { padding-inline: 4px; }
+    #debug-payload { margin: 0; max-height: 200px; overflow: auto; padding: 8px; border-radius: 8px; background: var(--field); border: 1px solid var(--line); font: 400 11.5px/1.45 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
     #refine-input { flex: 1 1 190px; min-height: 32px; font-size: 12.5px; }
     #timeline-preview .hint { white-space: pre-wrap; }
     #parts-list { display: grid; gap: 6px; }
@@ -591,6 +601,7 @@
                   <div class="fold-body" id="timeline-content"></div>
                 </details>
                 <div class="row" id="refine-bar" hidden>
+                  <button class="btn sm soft" id="refine-continue" type="button" hidden>继续补全</button>
                   <button class="btn sm soft" id="refine-autofix" type="button" hidden>按体检项自动修复</button>
                   <button class="btn sm" id="refine-trim" type="button">压缩字数</button>
                   <button class="btn sm" id="refine-dialogue" type="button">润色台词</button>
@@ -648,6 +659,7 @@
                     </select>
                   </label>
                 </div>
+                <label class="check-row"><input id="opt-vision" type="checkbox"><span>让分镜模型看图（需视觉模型，同次请求附带参考图）</span></label>
                 <input id="focus-note" type="text" placeholder="聚焦哪一幕（可选，如：只拍她推门回头说最后一句话）" style="min-height:36px;font-size:13px;">
                 <div class="row" id="dialogue-bar">
                   <span class="hint" id="dialogue-summary"></span>
@@ -666,6 +678,16 @@
                   <div class="row">
                     <label class="check-row"><input id="ctx-include-char" type="checkbox" checked><span>带入角色外貌设定</span></label>
                     <label class="check-row"><input id="ctx-include-world" type="checkbox" checked><span>带入世界书</span></label>
+                    <label class="check-row"><input id="ctx-include-presets" type="checkbox"><span>带入 RP-Hub 预设</span></label>
+                  </div>
+                  <div id="rp-presets-panel" hidden>
+                    <div class="row">
+                      <button class="btn sm" id="rp-presets-enabled" type="button">仅已启用</button>
+                      <button class="btn sm" id="rp-presets-all" type="button">全选</button>
+                      <button class="btn sm" id="rp-presets-clear" type="button">清空</button>
+                      <span class="hint" id="rp-presets-summary"></span>
+                    </div>
+                    <div id="rp-presets-list"></div>
                   </div>
                   <div id="dlg-list"></div>
                   <div class="row" id="dlg-images-bar" hidden>
@@ -673,12 +695,23 @@
                   </div>
                 </div>
                 <details class="fold" id="bible-box">
-                  <summary>角色视觉档案（可选，跨视频锁脸锁衣）</summary>
+                  <summary>角色视觉档案与三视图（可选，跨视频锁脸锁衣）</summary>
                   <div class="fold-body">
                     <textarea id="bible-text" rows="3" aria-label="角色视觉档案" placeholder="英文视觉外貌、身高体格、默认服装与声线锚点，保存后跨视频自动复用"></textarea>
                     <div class="row">
                       <button class="btn sm" id="bible-extract" type="button">从角色卡提炼</button>
                       <button class="btn sm" id="bible-clear" type="button">清空</button>
+                    </div>
+                    <div class="row">
+                      <select id="profile-variant" aria-label="角色形态"></select>
+                      <input id="profile-variant-name" type="text" aria-label="新形态名" placeholder="新形态名（如：战损/礼服）" style="flex:1 1 110px;min-height:32px;font-size:12.5px;">
+                      <button class="btn sm" id="profile-add-variant" type="button">+ 形态</button>
+                      <button class="btn sm danger" id="profile-del-variant" type="button">删形态</button>
+                    </div>
+                    <div id="profile-slots"></div>
+                    <div class="row">
+                      <label class="check-row"><input id="profile-auto-load" type="checkbox"><span>进入角色自动载入三视图</span></label>
+                      <button class="btn sm soft" id="profile-load-refs" type="button">载入本形态三视图</button>
                     </div>
                   </div>
                 </details>
@@ -693,6 +726,13 @@
                   </div>
                   <div id="parts-list"></div>
                 </div>
+                <details class="fold" id="director-extra-box">
+                  <summary>自定义追加导演指令（可选）</summary>
+                  <div class="fold-body">
+                    <textarea id="director-extra" rows="2" aria-label="自定义追加导演指令" placeholder="可选：补充画风偏好、镜头禁忌或固定口吻，自动追加到导演协议末尾"></textarea>
+                    <div class="row"><button class="btn sm" id="director-extra-clear" type="button">清空</button></div>
+                  </div>
+                </details>
                 <details class="fold" id="custom-ai-box">
                   <summary id="custom-ai-summary">独立分镜 API 设置（可选，默认复用 RP-Hub）</summary>
                   <div class="fold-body">
@@ -712,10 +752,17 @@
                       <label for="custom-ai-model">模型名称</label>
                       <input id="custom-ai-model" type="text" placeholder="例如 deepseek-chat / gemini-2.5-flash" autocomplete="off">
                     </div>
+                    <label class="check-row"><input id="custom-ai-omit-temp" type="checkbox"><span>不发送 temperature（兼容推理模型）</span></label>
+                    <div class="field"><label for="custom-ai-max-tokens">最大输出 Token（可选，留空由接口默认）</label><input id="custom-ai-max-tokens" type="number" min="256" max="65536" placeholder="例如 4096 / 8192"></div>
+                    <label class="check-row"><input id="custom-ai-proxy" type="checkbox"><span>经由站点服务端转发分镜请求（解决浏览器跨域 CORS）</span></label>
                     <div class="row">
                       <button class="btn sm danger" id="custom-ai-clear" type="button">清空并复用 RP-Hub</button>
                     </div>
                   </div>
+                </details>
+                <details class="fold" id="debug-box" hidden>
+                  <summary>最近一次分镜请求调试</summary>
+                  <div class="fold-body"><p class="hint" id="debug-meta"></p><pre id="debug-payload"></pre><div class="row"><button class="btn sm" id="debug-copy" type="button">复制脱敏请求</button></div></div>
                 </details>
               </div>
 
@@ -738,6 +785,7 @@
                     <button class="btn sm" id="gallery-refresh" type="button">刷新</button>
                     <button class="btn sm" id="gallery-close" type="button">完成</button>
                   </div>
+                  <p class="hint" id="gallery-slot-hint" hidden></p>
                   <p class="hint" id="gallery-status" role="status"></p>
                   <div class="gallery-grid" id="gallery-grid" hidden></div>
                   <div class="gallery-pager" id="gallery-pager" hidden>
@@ -838,6 +886,7 @@
   ].join("\n");
 
   const REF_ROLES = ["人物外观", "构图插图", "场景环境", "服装道具"];
+  const PROFILE_SLOTS = { front: "正面全身", side: "侧面全身", back: "背面全身", face: "面部特写", prop: "服装道具" };
   const MAX_BYTES = { image: 20 * 1024 ** 2, video: 64 * 1024 ** 2, audio: 40 * 1024 ** 2 };
   const STORAGE_KEYS = {
     history: "rph-h3-jobs-v2",
@@ -846,6 +895,7 @@
     prefs: "rph-h3-compile-prefs-v2",
     customAi: "rph-h3-custom-ai-v1",
     bible: "rph-h3-subject-bible-v1",
+    visualProfiles: "rp_hub_h3_visual_profiles_v1",
     drafts: "rph-h3-script-drafts-v1"
   };
 
@@ -898,9 +948,15 @@
   const optDialogue = $("#opt-dialogue");
   const optStyle = $("#opt-style");
   const optTotalDuration = $("#opt-total-duration");
+  const optVision = $("#opt-vision");
   const bibleText = $("#bible-text");
+  const profileVariant = $("#profile-variant");
+  const profileVariantName = $("#profile-variant-name");
+  const profileSlots = $("#profile-slots");
+  const profileAutoLoad = $("#profile-auto-load");
   const beatSheet = $("#beat-sheet");
   const refineInput = $("#refine-input");
+  const refineContinue = $("#refine-continue");
   const focusNote = $("#focus-note");
   const dialogueSummary = $("#dialogue-summary");
   const dialogueToggle = $("#toggle-dialogue-picker");
@@ -909,11 +965,18 @@
   const addDialogueImages = $("#dlg-add-images");
   const includeChar = $("#ctx-include-char");
   const includeWorld = $("#ctx-include-world");
+  const includePresets = $("#ctx-include-presets");
+  const rpPresetsPanel = $("#rp-presets-panel");
+  const rpPresetsList = $("#rp-presets-list");
+  const directorExtra = $("#director-extra");
   const customAiSummary = $("#custom-ai-summary");
   const customAiEnabled = $("#custom-ai-enabled");
   const customAiUrl = $("#custom-ai-url");
   const customAiKey = $("#custom-ai-key");
   const customAiModel = $("#custom-ai-model");
+  const customAiOmitTemp = $("#custom-ai-omit-temp");
+  const customAiMaxTokens = $("#custom-ai-max-tokens");
+  const customAiProxy = $("#custom-ai-proxy");
   const customAiClear = $("#custom-ai-clear");
   const mentions = $("#mentions");
   const addAvatar = $("#add-avatar");
@@ -983,6 +1046,7 @@
   let galleryLoading = false;
   let galleryLoaded = false;
   let galleryPage = 1;
+  let gallerySlotTarget = null;
   let refVideos = [];
   let refAudios = [];
   let storyContext = null;
@@ -991,12 +1055,16 @@
   let dialogueHistory = [];
   let dialogueHasEarlier = false;
   const selectedDialogueIndexes = new Set();
+  let selectedPresets = null;
   let optionalAvatar = null;
   let optionalUserAvatar = null;
   let compilation = null;
   let previousPrompt = null;
   let lastCompiledText = "";
+  let lastTruncated = "";
+  let chatAttempt = 0;
   let draftCharKey = null;
+  let visualProfile = null;
   let scriptDuration = 0;
   let scriptParts = [];
   let activeSegment = null;
@@ -1449,16 +1517,16 @@
     const freshOpen = !dialog.open;
     if (freshOpen) {
       if (restoreDraft && !submitting && tab === "compose") loadDialogueHistory(null, null, true);
-      if (restoreDraft && !submitting) {
-        restoreCharacterDraft(true, true);
-        if (tab === "compose") renderComposer();
-      }
       lastTrigger = source || document.activeElement;
       dialog.showModal();
       dialog.append(toast);
     }
     selectTab(tab, false, restoreDraft && !freshOpen);
     if (!status || (status.authRequired && !status.authenticated)) void refreshStatus();
+    if (freshOpen && restoreDraft && !submitting) {
+      restoreCharacterDraft(true, true);
+      if (tab === "compose") renderComposer();
+    }
   }
 
   window.RPH_H3_OPEN = openDrawer;
@@ -1474,6 +1542,7 @@
   dialog.addEventListener("close", () => {
     ui.append(toast);
     stopCompilation();
+    closeGallery();
     videoObserver.disconnect();
     for (const video of ui.querySelectorAll("video")) video.pause();
     if (lastTrigger?.isConnected && typeof lastTrigger.focus === "function") lastTrigger.focus();
@@ -1588,6 +1657,9 @@
       createdAt: job.created_at || previous?.createdAt || new Date().toISOString(),
       hasVideo: Boolean(job.has_video),
       hasPoster: Boolean(job.has_poster),
+      width: job.width ?? previous?.width,
+      height: job.height ?? previous?.height,
+      seconds: job.seconds ?? previous?.seconds,
       persisted: data.persisted ?? previous?.persisted ?? false,
       input: previous?.input || fallbackPayload,
       series: series || previous?.series
@@ -1686,6 +1758,7 @@
         libraryJobs.set(item.h3JobId, {
           id: item.h3JobId, status: "done", persisted: true, hasVideo: true,
           hasPoster: item.hasPoster, prompt: item.prompt, preset: item.preset,
+          width: item.width, height: item.height, seconds: item.seconds,
           characterName: item.characterName || "", createdAt: item.createdAt
         });
         if (item.characterName) libraryCharacters.add(item.characterName);
@@ -1833,6 +1906,10 @@
       if (["preset", "30", "60", "90", "120"].includes(p.totalDuration)) optTotalDuration.value = p.totalDuration;
       includeChar.checked = p.includeChar !== false;
       includeWorld.checked = p.includeWorld !== false;
+      includePresets.checked = p.includePresets === true;
+      selectedPresets = Array.isArray(p.selectedPresets) ? p.selectedPresets : null;
+      optVision.checked = p.vision === true;
+      directorExtra.value = p.directorExtra || "";
     } catch {}
     try {
       const c = JSON.parse(localStorage.getItem(STORAGE_KEYS.customAi) || "{}");
@@ -1840,6 +1917,9 @@
       customAiUrl.value = String(c.url || "");
       customAiKey.value = String(c.key || "");
       customAiModel.value = String(c.model || "");
+      customAiOmitTemp.checked = Boolean(c.omitTemp);
+      customAiMaxTokens.value = c.maxTokens || "";
+      customAiProxy.checked = Boolean(c.useProxy);
     } catch {}
     syncCustomAiSummary();
   }
@@ -1854,7 +1934,11 @@
         style: optStyle.value,
         totalDuration: optTotalDuration.value,
         includeChar: includeChar.checked,
-        includeWorld: includeWorld.checked
+        includeWorld: includeWorld.checked,
+        includePresets: includePresets.checked,
+        selectedPresets,
+        vision: optVision.checked,
+        directorExtra: directorExtra.value
       }));
     } catch {}
   }
@@ -1865,7 +1949,10 @@
         enabled: customAiEnabled.checked,
         url: customAiUrl.value.trim(),
         key: customAiKey.value.trim(),
-        model: customAiModel.value.trim()
+        model: customAiModel.value.trim(),
+        omitTemp: customAiOmitTemp.checked,
+        maxTokens: customAiMaxTokens.value,
+        useProxy: customAiProxy.checked
       }));
     } catch {}
     syncCustomAiSummary();
@@ -1879,10 +1966,13 @@
     compileModel.hidden = Boolean(customAiEnabled.checked);
   }
 
-  for (const ctrl of [compileModel, optFidelity, optPov, optDialogue, optStyle, includeChar, includeWorld]) {
+  for (const ctrl of [compileModel, optFidelity, optPov, optDialogue, optStyle, optVision, includeChar, includeWorld]) {
     ctrl.addEventListener("change", savePrefs);
   }
-  for (const ctrl of [customAiEnabled, customAiUrl, customAiKey, customAiModel]) {
+  includePresets.addEventListener("change", () => { savePrefs(); renderRpPresets(); });
+  directorExtra.addEventListener("input", savePrefs);
+  $("#director-extra-clear").addEventListener("click", () => { directorExtra.value = ""; savePrefs(); });
+  for (const ctrl of [customAiEnabled, customAiUrl, customAiKey, customAiModel, customAiOmitTemp, customAiMaxTokens, customAiProxy]) {
     ctrl.addEventListener("change", saveCustomAi);
     ctrl.addEventListener("input", saveCustomAi);
   }
@@ -1891,6 +1981,8 @@
     customAiUrl.value = "";
     customAiKey.value = "";
     customAiModel.value = "";
+    customAiOmitTemp.checked = customAiProxy.checked = false;
+    customAiMaxTokens.value = "";
     try { localStorage.removeItem(STORAGE_KEYS.customAi); } catch {}
     syncCustomAiSummary();
     showNotice("已恢复复用 RP-Hub 聊天 API。");
@@ -1985,8 +2077,13 @@
     compileButton.textContent = compilation ? "停止生成" : "✨ AI 生成分镜";
     compileButton.disabled = !compilation && (submitting || tooManyAssets);
     compileModel.disabled = busy;
-    for (const c of [optFidelity, optPov, optDialogue, optStyle, optTotalDuration, focusNote,
+    for (const c of [optFidelity, optPov, optDialogue, optStyle, optTotalDuration, optVision, focusNote,
       bibleText, $("#bible-extract"), $("#bible-clear"), beatSheet, $("#gen-beats")]) c.disabled = busy;
+    for (const c of [profileVariant, profileVariantName, profileAutoLoad, $("#profile-add-variant"), ...profileSlots.querySelectorAll("button")]) {
+      c.disabled = busy || !visualProfile;
+    }
+    $("#profile-del-variant").disabled = busy || !visualProfile || visualProfile.variants.length < 2;
+    $("#profile-load-refs").disabled = busy || !visualProfile || !Object.values(activeProfileVariant().slots).some(Boolean);
     undoCompile.hidden = previousPrompt === null;
     undoCompile.disabled = busy;
 
@@ -2028,7 +2125,7 @@
         const curIdx = REF_ROLES.indexOf(ref.role || ref.label);
         const nextRole = REF_ROLES[(curIdx + 1) % REF_ROLES.length];
         ref.role = nextRole;
-        ref.label = nextRole;
+        ref.label = ref.character ? ref.character + "·" + nextRole : nextRole;
         renderComposer();
       });
       const remove = element("button", "remove", "×");
@@ -2059,6 +2156,7 @@
   function promptEdited() {
     previousPrompt = null;
     lastCompiledText = "";
+    lastTruncated = "";
     undoCompile.hidden = true;
     promptCount.textContent = prompt.value.trim().length ? prompt.value.trim().length + " 字" : "";
     resetDraftKey();
@@ -2117,8 +2215,18 @@
   }
 
   function closeGallery() {
+    gallerySlotTarget = null;
     galleryPicker.hidden = true;
     pickGallery.setAttribute("aria-expanded", "false");
+  }
+
+  function openGallery() {
+    const hint = $("#gallery-slot-hint");
+    hint.hidden = !gallerySlotTarget;
+    if (gallerySlotTarget) hint.textContent = "请点击一张图片绑定到「" + PROFILE_SLOTS[gallerySlotTarget] + "」";
+    galleryPicker.hidden = false;
+    pickGallery.setAttribute("aria-expanded", "true");
+    void loadGallery();
   }
 
   function normalizeGalleryChar(name) {
@@ -2137,7 +2245,7 @@
     const pageItems = allItems.slice(start, start + GALLERY_PAGE_SIZE);
     const tiles = pageItems.map(({ groupName, img }) => {
       const ref = galleryReference(img.key);
-      const selectedIdx = references.findIndex((item) => item.url === ref.url);
+      const selectedIdx = gallerySlotTarget ? -1 : references.findIndex((item) => item.url === ref.url);
       const button = element("button", selectedIdx >= 0 ? "is-selected" : "");
       button.type = "button";
       button.setAttribute("aria-pressed", String(selectedIdx >= 0));
@@ -2155,6 +2263,14 @@
       if (selectedIdx >= 0) button.append(element("span", "gallery-check", String(selectedIdx + 1)));
       button.addEventListener("click", () => {
         if (pickGallery.disabled) return;
+        if (gallerySlotTarget) {
+          const slot = gallerySlotTarget;
+          activeProfileVariant().slots[slot] = { key: img.key, url: ref.url };
+          closeGallery();
+          saveVisualProfile();
+          profileSlots.querySelector('[data-slot-pick="' + slot + '"]').focus();
+          return;
+        }
         const idx = references.findIndex((item) => item.url === ref.url);
         if (idx >= 0) {
           removeReferences(idx, 1);
@@ -2183,8 +2299,8 @@
     $("#gallery-page-info").textContent = "第 " + galleryPage + " / " + totalPages + " 页 · 共 " + allItems.length + " 张";
     $("#gallery-prev").disabled = galleryPage <= 1;
     $("#gallery-next").disabled = galleryPage >= totalPages;
-    $("#gallery-status").textContent = !allItems.length
-      ? "暂无可选图片。"
+    $("#gallery-status").textContent = !allItems.length ? "暂无可选图片。"
+      : gallerySlotTarget ? "共 " + allItems.length + " 张"
       : totalPages > 1
         ? "点图可连续多选或取消，选完点「完成」"
         : "共 " + allItems.length + " 张（点图可连续多选或取消）";
@@ -2248,9 +2364,7 @@
 
   pickGallery.addEventListener("click", () => {
     if (!galleryPicker.hidden) { closeGallery(); return; }
-    galleryPicker.hidden = false;
-    pickGallery.setAttribute("aria-expanded", "true");
-    void loadGallery(false);
+    openGallery();
   });
   $("#gallery-refresh").addEventListener("click", () => { void loadGallery(true); });
   $("#gallery-close").addEventListener("click", closeGallery);
@@ -2297,16 +2411,15 @@
 
   // ---- 噪声清洗与双轨忠实原著 AI 分镜引擎 ----
 
-  function stripBalancedPanelDivs(raw) {
-    let text = raw;
-    const openRe = /<div\b[^>]*class=["'][^"']*(?:status|panel|hud|card|template)[^"']*["'][^>]*>/gi;
+  function stripBalancedPanelDivs(text, onPanel) {
+    const openRe = /<div\b[^>]*\sclass\s*=\s*["'][^"']*(?:status|panel|hud|card|template)[^"']*["'][^>]*>/gi;
     const tagRe = /<(\/?)div\b[^>]*>/gi;
     let out = "";
     let cursor = 0;
     let match;
     while ((match = openRe.exec(text))) {
       if (match.index < cursor) continue;
-      out += text.slice(cursor, match.index) + " ";
+      out += text.slice(cursor, match.index) + "\n";
       tagRe.lastIndex = openRe.lastIndex;
       let depth = 1;
       let tag;
@@ -2314,26 +2427,52 @@
         depth += tag[1] === "/" ? -1 : 1;
       }
       cursor = depth === 0 ? tagRe.lastIndex : text.length;
+      onPanel?.(text.slice(openRe.lastIndex, cursor));
       openRe.lastIndex = cursor;
     }
     return cursor ? out + text.slice(cursor) : text;
   }
 
-  function cleanRpText(raw) {
-    let text = stripBalancedPanelDivs(String(raw || ""));
-    text = text
-      .replace(/<(think|thinking|cot|style|script|details)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
+  const visualStatusKey = "当前地点|地点|场景|当前时间|时间|天气|服装状态|当前服装|服装|着装|穿搭|姿势|体态|动作状态";
+  const statusKeys = visualStatusKey + "|好感度|亲密度|体力|心情|状态栏|隐藏状态|关系进度";
+  const statusField = "(" + visualStatusKey + ")[ \\t]*[:：][ \\t]*([^\\n<]+?)(?=[ \\t]+(?:" + statusKeys + ")[ \\t]*[:：]|$)";
+  const panelAnchorRe = new RegExp(statusField, "gm");
+  const statusAnchorRe = new RegExp("^[ \\t]*" + statusField, "gm");
+  const statusLineRe = new RegExp("^(?:" + statusKeys + ")\\s*[:：]");
+
+  function stripRpNoise(raw) {
+    return raw
+      .replace(/<(think|thinking|cot|style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
       .replace(/<(?:think|thinking|cot)\b[^>]*>[\s\S]*$/i, " ")
       .replace(/image###[\s\S]*?###/gi, " ")
-      .replace(/h3video###[\s\S]*?###/gi, " ")
-      .replace(/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi, " ")
+      .replace(/h3video###[\s\S]*?###/gi, " ");
+  }
+
+  function rpPlainText(raw) {
+    return raw
+      .replace(/<\/?(?:br|div|p|li|tr|td)\b[^>]*>/gi, "\n")
+      .replace(/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi, " ");
+  }
+
+  function extractStatusAnchors(raw) {
+    const anchors = new Set();
+    const scan = (text, pattern) => {
+      for (const [, key, value] of rpPlainText(text).matchAll(pattern)) {
+        const clean = value.slice(0, 80).trim().replace(/\s+/g, " ");
+        if (clean) anchors.add(key + "：" + clean);
+      }
+    };
+    const outside = stripBalancedPanelDivs(stripRpNoise(raw), (panel) => scan(panel, panelAnchorRe));
+    scan(outside, statusAnchorRe);
+    return [...anchors].join("\n").slice(0, 400);
+  }
+
+  function cleanRpText(raw) {
+    const source = stripRpNoise(String(raw || "")).replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, " ");
+    const text = rpPlainText(stripBalancedPanelDivs(source))
       .replace(/（\s*(?:OOC|注|系统提示|好感度)[^）]*）/gi, " ")
       .replace(/\(\s*(?:OOC|System|Note)[^)]*\)/gi, " ");
-    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => {
-      if (!line) return true;
-      if (/^(?:好感度|亲密度|体力|心情|状态栏|当前时间|当前地点|服装状态|关系进度)\s*[:：]/.test(line) && line.length < 48) return false;
-      return true;
-    });
+    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => !statusLineRe.test(line));
     return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
 
@@ -2399,10 +2538,7 @@
   }
 
   function presetAspect(preset) {
-    if (!preset) return "竖屏 9:16";
-    const explicit = preset.label?.match(/\d+\s*[:：]\s*\d+/);
-    if (explicit) return explicit[0].replace(/\s/g, "").replace("：", ":");
-    const { width, height } = preset;
+    const [width, height] = optResolution.value ? optResolution.value.split("x").map(Number) : [preset?.width, preset?.height];
     if (width > 0 && height > 0) {
       if (width === height) return "1:1";
       if (Math.abs(Math.min(width, height) / Math.max(width, height) - 9 / 16) < 0.015) {
@@ -2410,7 +2546,9 @@
       }
       return width + ":" + height;
     }
-    if (preset.label?.includes("竖屏") || preset.name?.endsWith("_portrait")) return "竖屏 9:16";
+    const explicit = preset?.label?.match(/\d+\s*[:：]\s*\d+/);
+    if (explicit) return explicit[0].replace(/\s/g, "").replace("：", ":");
+    if (!preset || preset.label?.includes("竖屏") || preset.name?.endsWith("_portrait")) return "竖屏 9:16";
     return "横屏 16:9";
   }
 
@@ -2422,7 +2560,7 @@
     }[optFidelity.value];
   }
 
-  function buildDirectorSystemPrompt(plan) {
+  function buildDirectorSystemPrompt(plan, instruction = "") {
     const povRule = {
       auto: "Choose the point of view that fits the source and scene.",
       pov: "Use first-person POV through the user's eyes. Keep the POV speaker off camera.",
@@ -2458,19 +2596,80 @@
       "For intimate NSFW scenes, preserve the source's level of intimacy and physical interaction through blocking, distance, gaze, breath, costume and lighting.",
       references.length || refVideos.length || refAudios.length
         ? "Use only supplied @图片N, @视频N and @音频N tags in their assigned roles. If @图片1 is supplied, bind it as <Subject 1> (@图片1): ... in subject_definitions and refer naturally to other supplied @图片N where relevant. With audio/video only, keep subject headings purely visual."
-        : "Use pure visual <Subject N> definitions without asset tags."
-    ].join("\n");
+        : "Use pure visual <Subject N> definitions without asset tags.",
+      instruction, directorExtra.value.trim()
+    ].filter(Boolean).join("\n");
   }
+
+  function readRpPresetItems(context = window.RPHubExternal?.h3Context) {
+    const items = context?.presetList?.();
+    if (Array.isArray(items)) return items;
+    const list = readStandaloneLivePresets();
+    if (!list) return null;
+    return list.flatMap((item, index) => {
+      if (!item || item.name === "H3 视频分镜") return [];
+      const content = String(item.content || "").replace(/h3video###[\s\S]*?###/gi, "").trim();
+      return content ? [{
+        key: String(item.id || item.name || index), name: String(item.name || ("预设 " + (index + 1))),
+        enabled: item.enabled !== false, content
+      }] : [];
+    });
+  }
+
+  function isPresetSelected({ key, enabled }) {
+    return selectedPresets === null ? enabled : selectedPresets.includes(key);
+  }
+
+  function renderRpPresetSummary(items) {
+    const chosen = items?.filter(isPresetSelected);
+    $("#rp-presets-summary").textContent = chosen
+      ? "已选 " + chosen.length + " / " + items.length + " 条 · " + chosen.reduce((sum, { content }) => sum + content.length, 0).toLocaleString() + " 字"
+      : "当前未能读取到 RP-Hub 预设列表";
+  }
+
+  function renderRpPresets(busy = false) {
+    rpPresetsPanel.hidden = !includePresets.checked;
+    if (rpPresetsPanel.hidden || dialoguePanel.hidden) return;
+    const items = readRpPresetItems();
+    renderRpPresetSummary(items);
+    for (const button of rpPresetsPanel.querySelectorAll("button")) button.disabled = busy || !items;
+    rpPresetsList.replaceChildren(...(items || []).map((preset) => {
+      const row = element("label", "dlg-item");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.presetKey = preset.key;
+      checkbox.checked = isPresetSelected(preset);
+      checkbox.disabled = busy;
+      row.append(checkbox, element("span", "", preset.name), element("span", "state", preset.enabled ? "已启用" : "未启用"),
+        element("span", "hint", preset.content.length.toLocaleString() + " 字"));
+      return row;
+    }));
+  }
+
+  for (const action of ["enabled", "all", "clear"]) {
+    $("#rp-presets-" + action).addEventListener("click", () => {
+      selectedPresets = action === "enabled" ? null : action === "clear" ? [] : (readRpPresetItems() || []).map(({ key }) => key);
+      savePrefs();
+      renderRpPresets();
+    });
+  }
+  rpPresetsList.addEventListener("change", () => {
+    selectedPresets = Array.from(rpPresetsList.querySelectorAll("input:checked"), ({ dataset }) => dataset.presetKey);
+    savePrefs();
+    renderRpPresetSummary(readRpPresetItems());
+  });
 
   function buildCompilationInput(preset, plan) {
     const aspect = presetAspect(preset);
+    const resolution = optResolution.value ? "｜分辨率：" + optResolution.value.replace("x", "×") : "";
     const lines = [
       "<拍摄规格>",
-      "目标预设：" + (preset?.label || "15 秒竖屏") + "｜总时长：" + plan.totalSec + " 秒｜画幅：" + aspect
+      "目标预设：" + (preset?.label || "15 秒竖屏") + "｜总时长：" + plan.totalSec + " 秒｜画幅：" + aspect + resolution
     ];
 
     const assetParts = [
-      ...references.map((ref, i) => mentionFor(i, "图片") + "（" + (ref.role || ref.label || "参考图") + "）"),
+      ...references.map((ref, i) => mentionFor(i, "图片") + "（" + (ref.character
+        ? ref.character + " · " + (ref.role || "人物外观") : (ref.role || ref.label || "参考图")) + "）"),
       ...refVideos.map((v, i) => mentionFor(i, "视频") + "（参考视频：" + v.name + "）"),
       ...refAudios.map((a, i) => mentionFor(i, "音频") + "（参考音频/声线：" + a.name + "）")
     ];
@@ -2484,22 +2683,34 @@
       lines.push("互动用户：" + (storyContext.user.name || "用户") + (storyContext.user.description ? "（" + storyContext.user.description + "）" : ""));
     }
     lines.push("可用参考素材：" + (assetParts.length ? assetParts.join("、") : "无"));
-    if (includeWorld.checked && storyContext?.worldInfo?.trim()) {
-      lines.push("", "<世界观与设定摘要>", storyContext.worldInfo);
-    }
-
     const selected = lockedExcerpt ? [] : selectedDialogues();
+    const storyText = lockedExcerpt || selected.map(formatDialogue).join("\n\n") ||
+      (storyContext?.text && formatDialogue({ speaker: storyContext.speaker, content: storyContext.text }));
+    const draftNote = manualPrompt();
+    const targetText = storyText || cleanRpText(draftNote);
+    const context = window.RPHubExternal?.h3Context;
+    if (includeWorld.checked) {
+      const world = context?.worldInfo?.(targetText) ?? storyContext?.worldInfo;
+      if (world?.trim()) lines.push("", "<世界观与设定摘要>", world);
+    }
+    const presetItems = includePresets.checked ? readRpPresetItems(context) : [];
+    const presets = presetItems === null ? (context?.presets?.() ?? null)
+      : presetItems.filter(isPresetSelected).map(({ name, content }) => "[" + name + "] " + content).join("\n\n");
+    if (presets?.trim()) lines.push("", "<RP-Hub 启用预设补充>", presets.slice(0, 6000));
+    const anchors = selected.length ? selected.map((turn) => turn.statusAnchors) : [storyContext?.statusAnchors];
+    const status = [...new Set(anchors.filter(Boolean).flatMap((text) => text.split("\n")))].join("\n");
+    if (status) lines.push("", "<当前场景与服装状态>", status);
+
     const firstIndex = selected[0]?.index ?? anchorMsgIndex;
     const preceding = !selected.length && storyContext?.preceding?.length ? storyContext.preceding
       : dialogueHistory.filter(({ index }) => firstIndex !== null && index < firstIndex).slice(-2);
     if (preceding.length) {
       lines.push("", "<前情状态（严禁重拍，仅用于维持人物外观、站位与情绪承接）>", ...preceding.map(formatDialogue));
     }
+    if (storyContext?.prevScene?.summary) {
+      lines.push("", "<上一幕成片承接状态（@图片1 为上一段截帧，须延续人物外貌、服装与环境，严禁重演上一段动作）>", storyContext.prevScene.summary);
+    }
 
-    const storyText = lockedExcerpt || selected.map(formatDialogue).join("\n\n") ||
-      (storyContext?.text && formatDialogue({ speaker: storyContext.speaker, content: storyContext.text }));
-    const draftNote = manualPrompt();
-    const targetText = storyText || cleanRpText(draftNote);
     if (targetText) {
       lines.push("", "<本次必须忠实拍摄的原文>", targetText.slice(0, 10000));
     }
@@ -2513,7 +2724,7 @@
     if (guidance.length) {
       lines.push("", "<导演补充聚焦>", guidance.join("\n"));
     }
-    return lines.join("\n");
+    return { input: lines.join("\n"), presetsUnavailable: presets === null };
   }
 
   function cleanCompiledPrompt(content) {
@@ -2604,6 +2815,16 @@
     return /^(?:subject_definitions:|detailed_description:|<Subject\s+\d+>|\[Shot\s+\d+\]\s*At)/m.test(text.trim());
   }
 
+  function summarizeJobContinuity(job) {
+    const text = job.prompt || "";
+    if (!isDirectorPrompt(text)) return cleanRpText(text).slice(0, 600);
+    const last = splitSubParts(text).at(-1);
+    const subjects = directorSection(last, "subject_definitions:", "summary:").slice(0, 500);
+    const retention = directorSection(last, "retention_analysis:", "detailed_description:").slice(0, 300);
+    const shot = Array.from(last.matchAll(directorShotRe)).at(-1)?.[0].trim().slice(0, 400);
+    return [subjects && "subject_definitions: " + subjects, retention && "retention_analysis: " + retention, shot].filter(Boolean).join("\n");
+  }
+
   function manualPrompt() {
     const text = prompt.value.trim();
     return text === lastCompiledText || isDirectorPrompt(text) ? "" : text;
@@ -2625,14 +2846,17 @@
     const text = prompt.value.trim();
     const visible = isDirectorPrompt(text);
     const lintBar = $("#lint-bar");
-    lintBar.hidden = $("#timeline-preview").hidden = $("#refine-bar").hidden = !visible;
+    const refineBar = $("#refine-bar");
+    lintBar.hidden = $("#timeline-preview").hidden = !visible;
+    refineBar.hidden = !visible && !lastTruncated;
+    refineContinue.hidden = !lastTruncated;
+    for (const ctrl of refineBar.querySelectorAll("button, input")) ctrl.disabled = submitting || Boolean(compilation) || (!visible && ctrl !== refineContinue);
     if (!visible) return;
     const lint = directorLint(text, isWholePart(text));
     lintBar.replaceChildren(element("span", "state " + lint.status,
       lint.chars.toLocaleString() + " / " + lint.hardMax.toLocaleString() + " 字" + (lint.status === "ok" ? " ✓" : "")),
     ...lint.issues.map((issue) => element("span", "state " + issue.status, issue.message)));
     $("#refine-autofix").hidden = !lint.issues.length;
-    for (const ctrl of $("#refine-bar").querySelectorAll("button, input")) ctrl.disabled = submitting || Boolean(compilation);
     const { subjects, subParts } = parseDirectorPrompt(text);
     const seen = new Set();
     const subjectLines = subjects.filter(({ number }) => !seen.has(number) && seen.add(number))
@@ -2662,22 +2886,107 @@
     try { localStorage.setItem(key, JSON.stringify(Object.fromEntries([...entries].slice(-limit)))); } catch {}
   }
 
-  function renderBible() {
-    $("#bible-box > summary").textContent = bibleText.value.trim()
-      ? "角色视觉档案（已锁定）" : "角色视觉档案（可选，跨视频锁脸锁衣）";
+  function newProfileVariant(id, name) {
+    return { id, name, slots: Object.fromEntries(Object.keys(PROFILE_SLOTS).map((key) => [key, null])) };
+  }
+
+  function activeProfileVariant() {
+    return visualProfile.variants.find(({ id }) => id === visualProfile.defaultVariantId) || visualProfile.variants[0];
+  }
+
+  function renderVisualProfile() {
+    const variant = activeProfileVariant();
+    const boundCount = visualProfile.variants.reduce((count, { slots }) => count + Object.values(slots).filter(Boolean).length, 0);
+    $("#bible-box > summary").textContent = visualProfile.bible || boundCount
+      ? "角色视觉档案与三视图（已锁定" + (boundCount ? " · " + boundCount + " 图" : "") + "）"
+      : "角色视觉档案与三视图（可选，跨视频锁脸锁衣）";
+    profileVariant.replaceChildren(...visualProfile.variants.map(({ name, id }) => new Option(name, id)));
+    profileVariant.value = variant.id;
+    profileAutoLoad.checked = visualProfile.autoLoad;
+    profileSlots.replaceChildren(...Object.entries(PROFILE_SLOTS).map(([key, label]) => {
+      const slot = variant.slots[key];
+      const tile = element("div", "profile-slot");
+      const thumb = element(slot ? "img" : "div", "profile-thumb");
+      if (slot) {
+        thumb.alt = label;
+        thumb.loading = "lazy";
+        if (slot.key) thumb.addEventListener("error", () => { thumb.src = galleryReference(slot.key).url; }, { once: true });
+        thumb.src = slot.key ? "/image/api/thumb?key=" + encodeURIComponent(slot.key) : slot.url;
+      }
+      const actions = element("div", "row");
+      const pick = element("button", "btn sm", slot ? "更换" : "选图");
+      const clear = element("button", "btn sm danger", "清除");
+      pick.type = clear.type = "button";
+      pick.dataset.slotPick = clear.dataset.slotClear = key;
+      pick.setAttribute("aria-label", pick.textContent + "「" + label + "」");
+      clear.setAttribute("aria-label", "清除「" + label + "」");
+      clear.hidden = !slot;
+      actions.append(pick, clear);
+      tile.append(thumb, element("span", "", label), actions);
+      return tile;
+    }));
+  }
+
+  function saveVisualProfile() {
+    saveCharacterEntry(STORAGE_KEYS.visualProfiles, draftCharKey, visualProfile, 40);
+    renderVisualProfile();
+    renderComposer();
   }
 
   function saveBible() {
-    saveCharacterEntry(STORAGE_KEYS.bible, draftCharKey, bibleText.value.trim() || null, 40);
-    renderBible();
+    visualProfile.bible = bibleText.value.trim();
+    saveVisualProfile();
+  }
+
+  function loadProfileReferences(auto = false) {
+    if (auto && !selectedPreset() && (statusRequest || presetRequest)) {
+      const profile = visualProfile;
+      void Promise.resolve(statusRequest).then(() => presetRequest).then(() => {
+        if (dialog.open && visualProfile === profile && profile.autoLoad && !references.length) loadProfileReferences(true);
+      });
+      return;
+    }
+    const charName = composerCharacter().name || "";
+    const slots = activeProfileVariant().slots;
+    const seen = new Set(references.map(({ url }) => url));
+    const pending = Object.entries(PROFILE_SLOTS).flatMap(([id, role]) => {
+      const slot = slots[id];
+      if (!slot) return [];
+      const url = slot.key ? galleryReference(slot.key).url : slot.url;
+      if (!url || seen.has(url)) return [];
+      seen.add(url);
+      return [{ url, key: slot.key || "", character: charName, role, label: charName ? charName + "·" + role : role }];
+    });
+    const loaded = pending.slice(0, Math.max(0, referenceLimit() - references.length));
+    if (loaded.length) {
+      references.push(...loaded);
+      resetDraftKey();
+      renderComposer();
+    }
+    if (loaded.length < pending.length) {
+      showNotice("三视图超出当前预设图片上限，已优先载入前 " + referenceLimit() + " 张。");
+    } else if (!auto) {
+      showNotice(loaded.length ? "已载入 " + loaded.length + " 张三视图。" : "本形态的三视图已在参考图中。");
+    }
   }
 
   function restoreCharacterDraft(restorePrompt, keepCurrent = false) {
     const character = composerCharacter();
     const key = String(character.id || character.uuid || character.name || "").trim();
-    const bibles = readCharacterMap(STORAGE_KEYS.bible);
-    bibleText.value = Object.hasOwn(bibles, key) ? bibles[key] : "";
-    renderBible();
+    const profiles = readCharacterMap(STORAGE_KEYS.visualProfiles);
+    if (Object.hasOwn(profiles, key)) {
+      visualProfile = profiles[key];
+      if (Object.keys(profiles).at(-1) !== key) saveCharacterEntry(STORAGE_KEYS.visualProfiles, key, visualProfile, 40);
+    } else {
+      const legacy = readCharacterMap(STORAGE_KEYS.bible);
+      visualProfile = { v: 1, bible: Object.hasOwn(legacy, key) ? legacy[key] : "", autoLoad: false,
+        defaultVariantId: "default", variants: [newProfileVariant("default", "默认形态")] };
+      if (visualProfile.bible) saveCharacterEntry(STORAGE_KEYS.visualProfiles, key, visualProfile, 40);
+    }
+    if (key !== draftCharKey) profileVariantName.value = "";
+    bibleText.value = visualProfile.bible;
+    renderVisualProfile();
+    if (visualProfile.autoLoad && !references.length) loadProfileReferences(true);
     if (keepCurrent && key === draftCharKey) return;
     if (restorePrompt && activeSegment) {
       prompt.value = "";
@@ -2712,7 +3021,9 @@
   function setSegmentSeconds(seconds) {
     if (!secondsField.hidden && Array.from(optSeconds.options).some((option) => option.value === String(seconds))) {
       optSeconds.value = String(seconds);
+      return true;
     }
+    return false;
   }
 
   function loadPart(partIndex, subPartIndex, text) {
@@ -2793,38 +3104,7 @@
     renderComposer();
   }
 
-  async function callChatModel(messages, { temperature, onProgress, signal }) {
-    const cfg = await readChatSettings();
-    signal.throwIfAborted();
-    const endpoint = chatEndpoint(cfg.apiUrl);
-    if (!cfg.model) throw new Error("请先在 RP-Hub 设置中选择聊天模型，或填写独立分镜模型。");
-    const useFast = !cfg.isCustom && compileModel.value === "fast" && cfg.fastModel && cfg.fastModel !== cfg.model;
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...(cfg.apiKey ? { Authorization: "Bearer " + cfg.apiKey } : {}) },
-      credentials: "omit",
-      redirect: "follow",
-      signal,
-      body: JSON.stringify({ model: useFast ? cfg.fastModel : cfg.model, temperature, stream: true, messages })
-    }).catch((error) => {
-      if (signal.aborted) throw error;
-      throw new Error("无法直连聊天 API（常见原因为目标接口未开启浏览器跨域 CORS），可在「独立分镜 API 设置」改填支持 CORS 的中转接口。");
-    });
-    if (response.status === 401 || response.status === 403) {
-      throw new Error(cfg.apiKey ? "聊天 API 拒绝访问，请检查 API 密钥和模型权限。" : "聊天 API 需要授权，请填写 API 密钥。");
-    }
-    if (!response.ok) throw new Error("聊天 API 请求失败（HTTP " + response.status + "）。");
-    const checkError = (data) => {
-      if (data?.error) throw new Error("聊天 API 返回错误：" + (data.error.message || "请检查模型与密钥设置。"));
-    };
-    if (!/text\/event-stream/i.test(response.headers.get("Content-Type") || "") || !response.body?.getReader) {
-      const data = await response.json();
-      checkError(data);
-      const content = data?.choices?.[0]?.message?.content;
-      if (typeof content === "string") onProgress?.(content.length);
-      return content;
-    }
-
+  async function readChatStream(response, readChoice, onProgress) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let pending = "";
@@ -2840,9 +3120,7 @@
           if (!line.startsWith("data:")) continue;
           const payload = line.slice(5).trim();
           if (!payload || payload === "[DONE]") continue;
-          const data = JSON.parse(payload);
-          checkError(data);
-          content += data?.choices?.[0]?.delta?.content || "";
+          content += readChoice(JSON.parse(payload))?.delta?.content || "";
         }
         const now = performance.now();
         if (content.length !== reported && (done || now - lastUpdate >= 120)) {
@@ -2855,10 +3133,121 @@
     } finally { reader.releaseLock(); }
   }
 
-  async function runCompilation(task, relay = false) {
+  function showChatDebug({ model, endpoint, viaProxy, elapsedMs, finishReason, usage }, body, presetsUnavailable, error, redact) {
+    const tokens = usage ? "Token prompt/completion/reasoning：" + [usage.prompt_tokens, usage.completion_tokens,
+      usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens].map((n) => n ?? "—").join(" / ") : "接口未返回用量";
+    $("#debug-meta").textContent = redact([model || "模型未配置", viaProxy ? "proxy（站点转发）" : "direct（直连）", elapsedMs + " ms",
+      "finish_reason: " + (finishReason || "—"), tokens, presetsUnavailable ? "RP-Hub 启用预设不可用" : "", error].filter(Boolean).join("｜"));
+    $("#debug-payload").textContent = JSON.stringify({ endpoint, viaProxy, body }, (_, value) => typeof value === "string" ? redact(value) : value, 2);
+    $("#debug-box").hidden = false;
+  }
+
+  async function prepareVisionImages() {
+    const images = references.flatMap((ref, index) => ref.url ? [{ ref, mention: mentionFor(index, "图片") }] : []).slice(0, 4);
+    return (await Promise.all(images.map(async ({ ref, mention }) => {
+      const label = ref.label || ref.role || "参考图";
+      try {
+        const image = element("img");
+        if (/^https?:/i.test(ref.url) && new URL(ref.url).origin !== location.origin) image.crossOrigin = "anonymous";
+        image.src = ref.url;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(1, 768 / Math.max(image.naturalWidth, image.naturalHeight));
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+        const url = canvas.toDataURL("image/jpeg", 0.82);
+        if (url.startsWith("data:image/")) return { mention, label, url };
+      } catch { /* 远程原图仍可由视觉模型读取。 */ }
+      return /^https?:/i.test(ref.url) ? { mention, label, url: ref.url } : null;
+    }))).filter(Boolean);
+  }
+
+  $("#debug-copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#debug-payload").textContent);
+      showNotice("已复制脱敏请求。");
+    } catch (error) { showNotice("复制失败：" + error.message, true); }
+  });
+
+  async function callChatModel(messages, { temperature, omitTemperature, maxTokens, useProxy, presetsUnavailable, onProgress, signal }) {
+    const startedAt = performance.now();
+    const attempt = ++chatAttempt;
+    const result = { content: undefined, finishReason: "", usage: null, elapsedMs: 0, model: "", endpoint: "", viaProxy: useProxy };
+    const password = readSitePassword();
+    const secrets = [password];
+    const redact = (text) => secrets.reduce((value, key) => key ? value.replaceAll(key, "[已隐藏]") : value,
+      text.replace(/data:image\/[\w.+-]+;base64,[a-z0-9+/=]+/gi, (url) => "data:image/jpeg;base64,<" + url.length + " chars>"));
+    let body = null;
+    let errorText = "";
+    try {
+      const cfg = await readChatSettings();
+      secrets.push(cfg.apiKey);
+      secrets.sort((a, b) => (b?.length || 0) - (a?.length || 0));
+      signal.throwIfAborted();
+      result.model = (!cfg.isCustom && compileModel.value === "fast" && cfg.fastModel) || cfg.model;
+      result.endpoint = chatEndpoint(cfg.apiUrl);
+      if (!result.model) throw new Error("请先在 RP-Hub 设置中选择聊天模型，或填写独立分镜模型。");
+      const limit = Number(maxTokens);
+      body = { model: result.model, ...(!omitTemperature ? { temperature } : {}), stream: true, messages };
+      if (Number.isInteger(limit) && limit >= 256 && limit <= 65536) body.max_tokens = limit;
+      const auth = useProxy ? (password ? { "x-rp-sync-password": password } : {})
+        : (cfg.apiKey ? { Authorization: "Bearer " + cfg.apiKey } : {});
+      const response = await fetch(useProxy ? "/__h3/api/chat-proxy" : result.endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...auth },
+        credentials: useProxy ? "same-origin" : "omit",
+        redirect: useProxy ? "error" : "follow",
+        signal,
+        body: JSON.stringify(useProxy ? { endpoint: result.endpoint, apiKey: cfg.apiKey || "", payload: body } : body)
+      }).catch((error) => {
+        if (signal.aborted) throw error;
+        throw new Error(useProxy ? "无法连接站点分镜转发接口，请稍后重试。" :
+          "无法直连聊天 API（常见原因为目标接口未开启浏览器跨域 CORS），可在「独立分镜 API 设置」启用站点转发或改填支持 CORS 的接口。");
+      });
+      if (!response.ok) {
+        const visionHint = [400, 422].includes(response.status) && messages.some(({ content }) => Array.isArray(content))
+          ? "（若当前模型不支持看图分镜，请取消勾选「让分镜模型看图」或切换支持视觉的模型。）" : "";
+        if (useProxy) {
+          const raw = await response.text();
+          let detail;
+          try { detail = JSON.parse(raw)?.error?.message; } catch { detail = raw.trim(); }
+          throw new Error((detail || "分镜转发失败（HTTP " + response.status + "）。") + visionHint);
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(cfg.apiKey ? "聊天 API 拒绝访问，请检查 API 密钥和模型权限。" : "聊天 API 需要授权，请填写 API 密钥。");
+        }
+        throw new Error("聊天 API 请求失败（HTTP " + response.status + "）。" + visionHint);
+      }
+      const readChoice = (data) => {
+        const choice = data?.choices?.[0];
+        result.finishReason = choice?.finish_reason ?? result.finishReason;
+        result.usage = data?.usage ?? result.usage;
+        if (data?.error) throw new Error("聊天 API 返回错误：" + (data.error.message || "请检查模型与密钥设置。"));
+        return choice;
+      };
+      if (/text\/event-stream/i.test(response.headers.get("Content-Type") || "") && response.body?.getReader) {
+        result.content = await readChatStream(response, readChoice, onProgress);
+      } else {
+        result.content = readChoice(await response.json())?.message?.content;
+        if (typeof result.content === "string") onProgress?.(result.content.length);
+      }
+      return result;
+    } catch (error) {
+      errorText = redact(error?.message || String(error));
+      throw new Error(errorText);
+    } finally {
+      result.elapsedMs = Math.round(performance.now() - startedAt);
+      if (attempt === chatAttempt) showChatDebug(result, body, presetsUnavailable, errorText, redact);
+    }
+  }
+
+  async function runCompilation(task, { relay = false, presetsUnavailable = false, vision = false } = {}) {
     if (compilation || submitting) return;
     const controller = new AbortController();
     const current = { controller, relay };
+    let attachments;
+    const includeImages = vision && optVision.checked && references.length > 0;
     compilation = current;
     renderComposer();
     try {
@@ -2869,15 +3258,22 @@
           showNotice(label + "超时（150 秒），请重试或切换独立快速模型。", true);
         }, 150_000);
         try {
-          const content = await callChatModel([{ role: "system", content: system }, { role: "user", content: input }], {
+          if (includeImages) attachments ??= await prepareVisionImages();
+          controller.signal.throwIfAborted();
+          const userContent = attachments?.length ? [{ type: "text", text: input }, ...attachments.flatMap(({ mention, label, url }) => [
+            { type: "text", text: "参考图 " + mention + "（" + label + "）：" }, { type: "image_url", image_url: { url } }
+          ])] : input;
+          const { content, finishReason } = await callChatModel([{ role: "system", content: system }, { role: "user", content: userContent }], {
             temperature: { strict: 0.3, expand: 0.5, improvise: 0.7 }[optFidelity.value],
+            omitTemperature: customAiOmitTemp.checked, maxTokens: customAiMaxTokens.value, useProxy: customAiProxy.checked, presetsUnavailable,
             signal: controller.signal,
             onProgress: (chars) => { if (!controller.signal.aborted) showNotice(label + "… " + chars.toLocaleString() + " 字"); }
           });
           controller.signal.throwIfAborted();
           const text = cleanCompiledPrompt(content);
-          if (!hasSceneDescription(text)) throw new Error("模型未返回可用的内容，请重试。");
-          return text;
+          const truncated = finishReason === "length" || finishReason === "max_tokens" ? finishReason : "";
+          if (!truncated && !hasSceneDescription(text)) throw new Error("模型未返回可用的内容，请重试。");
+          return { text, truncated };
         } finally { clearTimeout(current.timer); }
       });
     } catch (error) {
@@ -2911,6 +3307,12 @@
     return lines.join("\n");
   }
 
+  function reportTruncation(reason) {
+    lastTruncated = reason;
+    if (reason) showNotice("模型输出达到长度上限被截断（finish_reason: " + reason + "），已保留草稿，可点「继续补全」或调大最大输出 Token。", true);
+    return Boolean(reason);
+  }
+
   function compilePrompt() {
     if (compilation) {
       stopCompilation();
@@ -2928,14 +3330,14 @@
       return;
     }
     const system = buildDirectorSystemPrompt(plan);
-    const input = buildCompilationInput(preset, plan);
+    const { input, presetsUnavailable } = buildCompilationInput(preset, plan);
     const relay = plan.partsCount >= 2;
     void runCompilation(async (model) => {
       let stripped = 0;
       for (let index = 0; index < plan.partsCount; index++) {
         const progress = relay ? "正在生成 Part " + (index + 1) + " / " + plan.partsCount : "正在生成分镜";
-        const raw = await model(system, partInput(input, plan, index, index ? scriptParts[index - 1].text : ""), progress);
-        const result = sanitizeOutOfRangeMentions(raw);
+        const { text, truncated } = await model(system, partInput(input, plan, index, index ? scriptParts[index - 1].text : ""), progress);
+        const result = sanitizeOutOfRangeMentions(text);
         stripped += result.stripped;
         if (index === 0) {
           const before = prompt.value;
@@ -2952,16 +3354,23 @@
           previousPrompt = { text: before };
           renderComposer();
         } else {
+          const before = prompt.value;
           scriptParts.push({ text: result.text });
-          saveScriptDraft();
-          renderParts();
+          if (truncated) {
+            loadPart(index, null);
+            previousPrompt = { text: before };
+          } else {
+            saveScriptDraft();
+            renderParts();
+          }
         }
+        if (reportTruncation(truncated)) return;
       }
       const label = relay ? "已生成 " + plan.partsCount + " 部分剧本" : "分镜已生成";
       showNotice(stripped > 0
         ? label + "（已自动清理 " + stripped + " 个未添加的参考标签，请核对后生成）。"
         : label + "，确认无误即可点「生成视频」。");
-    }, relay);
+    }, { relay, presetsUnavailable, vision: true });
   }
 
   function regeneratePart(index) {
@@ -2969,16 +3378,22 @@
     const partsCount = Math.max(scriptParts.length, Math.round((scriptDuration || 0) / 30));
     const plan = { totalSec: scriptDuration || partsCount * 30, partsCount, is30s: true };
     const system = buildDirectorSystemPrompt(plan);
-    const input = partInput(buildCompilationInput(preset, plan), plan, index, scriptParts[index - 1]?.text) +
+    const { input, presetsUnavailable } = buildCompilationInput(preset, plan);
+    const part = partInput(input, plan, index, scriptParts[index - 1]?.text) +
       "\n\n<当前分部剧本（重生成参考）>\n" + scriptParts[index].text;
     void runCompilation(async (model) => {
-      const result = sanitizeOutOfRangeMentions(await model(system, input, "正在重生成 Part " + (index + 1)));
+      const { text, truncated } = await model(system, part, "正在重生成 Part " + (index + 1));
+      const result = sanitizeOutOfRangeMentions(text);
       scriptParts[index] = { text: result.text };
-      if (activeSegment?.partIndex === index) {
+      if (truncated) {
+        const before = prompt.value;
+        loadPart(index, null);
+        previousPrompt = { text: before };
+      } else if (activeSegment?.partIndex === index) {
         loadPart(index, splitSubParts(result.text).length === 2 ? activeSegment.subPartIndex : null);
       } else saveScriptDraft();
-      showNotice("Part " + (index + 1) + " 已重生成。");
-    });
+      if (!reportTruncation(truncated)) showNotice("Part " + (index + 1) + " 已重生成。");
+    }, { presetsUnavailable, vision: true });
   }
 
   function applyRefinement(text) {
@@ -2998,24 +3413,27 @@
     saveScriptDraft();
   }
 
-  function refinePrompt(instruction) {
+  function refinePrompt(instruction, continuing = false) {
     const text = prompt.value.trim();
-    if (!instruction || !isDirectorPrompt(text)) return;
+    if (!instruction || !(continuing ? lastTruncated : isDirectorPrompt(text))) return;
     const is30s = isWholePart(text);
-    const system = buildDirectorSystemPrompt({ is30s }) +
-      "\nApply the requested local edit in place, including dialogue rewording when requested in keep mode. Output the complete revised protocol. Preserve the Part and SUB-PART labels, six-section structure and unaffected timecodes and details.";
+    const system = buildDirectorSystemPrompt({ is30s }, continuing
+      ? "Seamlessly continue the truncated director protocol from its cutoff. Preserve the existing draft, continuity and timecodes, and output the complete finished protocol, including the existing sections."
+      : "Apply the requested local edit in place, including dialogue rewording when requested in keep mode. Output the complete revised protocol. Preserve the Part and SUB-PART labels, six-section structure and unaffected timecodes and details.");
     void runCompilation(async (model) => {
-      const result = sanitizeOutOfRangeMentions(await model(system, instruction + "\n\n" + text, "正在微调分镜"));
-      if (!isDirectorPrompt(result.text)) throw new Error("模型未返回可用的导演协议，请重试。");
+      const output = await model(system, instruction + "\n\n" + text, continuing ? "正在补全分镜" : "正在微调分镜");
+      const result = sanitizeOutOfRangeMentions(output.text);
+      if (!output.truncated && !isDirectorPrompt(result.text)) throw new Error("模型未返回可用的导演协议，请重试。");
       previousPrompt = { text, refined: true };
       applyRefinement(result.text);
-      showNotice("分镜已微调。");
+      if (!reportTruncation(output.truncated)) showNotice(continuing ? "分镜已补全。" : "分镜已微调。");
     });
   }
 
   compileButton.addEventListener("click", compilePrompt);
   undoCompile.addEventListener("click", () => {
     if (previousPrompt === null || undoCompile.disabled) return;
+    lastTruncated = "";
     const { text, refined } = previousPrompt;
     if (refined) {
       applyRefinement(text);
@@ -3027,6 +3445,7 @@
     renderComposer();
     prompt.focus();
   });
+  refineContinue.addEventListener("click", () => refinePrompt("从以下草稿的截断处无缝接续，并输出完整的导演协议。", true));
   $("#refine-autofix").addEventListener("click", () => {
     const text = prompt.value.trim();
     const { issues } = directorLint(text, isWholePart(text));
@@ -3044,14 +3463,60 @@
 
   bibleText.addEventListener("change", saveBible);
   $("#bible-clear").addEventListener("click", () => { bibleText.value = ""; saveBible(); });
+  profileVariant.addEventListener("change", () => {
+    if (gallerySlotTarget) closeGallery();
+    visualProfile.defaultVariantId = profileVariant.value;
+    saveVisualProfile();
+  });
+  $("#profile-add-variant").addEventListener("click", () => {
+    const name = profileVariantName.value.trim();
+    if (!name) { profileVariantName.focus(); return; }
+    if (gallerySlotTarget) closeGallery();
+    const variant = newProfileVariant(crypto.randomUUID(), name);
+    visualProfile.variants.push(variant);
+    visualProfile.defaultVariantId = variant.id;
+    profileVariantName.value = "";
+    saveVisualProfile();
+  });
+  $("#profile-del-variant").addEventListener("click", () => {
+    if (visualProfile.variants.length <= 1) return;
+    if (gallerySlotTarget) closeGallery();
+    visualProfile.variants = visualProfile.variants.filter(({ id }) => id !== profileVariant.value);
+    visualProfile.defaultVariantId = visualProfile.variants[0].id;
+    saveVisualProfile();
+  });
+  profileSlots.addEventListener("click", ({ target }) => {
+    const { slotPick, slotClear } = target.dataset;
+    const slots = activeProfileVariant().slots;
+    if (slotClear) {
+      if (gallerySlotTarget) closeGallery();
+      slots[slotClear] = null;
+      saveVisualProfile();
+    } else if (slotPick && status?.r2Enabled !== false) {
+      gallerySlotTarget = slotPick;
+      openGallery();
+      galleryPicker.scrollIntoView?.({ block: "nearest" });
+    } else if (slotPick) {
+      const ref = references.find(({ url }) => url && !/^(?:blob|data):/i.test(url));
+      if (!ref) { showNotice("请先启用 R2 图库或添加公网参考图。", true); return; }
+      slots[slotPick] = { url: ref.url };
+      saveVisualProfile();
+    }
+  });
+  profileAutoLoad.addEventListener("change", () => {
+    visualProfile.autoLoad = profileAutoLoad.checked;
+    saveVisualProfile();
+  });
+  $("#profile-load-refs").addEventListener("click", () => loadProfileReferences());
   $("#bible-extract").addEventListener("click", () => {
     const character = composerCharacter();
     const card = character.appearance || [character.description, character.personality, character.scenario].filter(Boolean).join("\n");
     if (!card) { showNotice("当前角色没有可提炼的角色卡内容。", true); return; }
     void runCompilation(async (model) => {
-      bibleText.value = await model(
+      const { text } = await model(
         "Distill this character card into a 300–500 character objective English visual profile. Use no bare names or fictional terms. Anchor build, realistic 7.5-head adult proportions where age-appropriate, facial features, hair, eyes, default wardrobe and voice timbre. Return only the profile.",
         card, "正在提炼角色视觉档案");
+      bibleText.value = text;
       saveBible();
       showNotice("角色视觉档案已锁定。");
     });
@@ -3060,14 +3525,15 @@
   $("#gen-beats").addEventListener("click", () => {
     const preset = selectedPreset();
     const plan = resolvePlanDuration(preset);
-    const input = buildCompilationInput(preset, plan);
+    const { input, presetsUnavailable } = buildCompilationInput(preset, plan);
     void runCompilation(async (model) => {
-      beatSheet.value = await model("写一份供导演核对的简洁中文分部大纲，共 " + plan.partsCount +
+      const { text } = await model("写一份供导演核对的简洁中文分部大纲，共 " + plan.partsCount +
         " 部分，每部分 30 秒。按顺序标明每部分的主要节拍、转场动作与可拍的伏笔及回收。只输出大纲。\n" +
         directorFidelityRule(), input, "正在生成中文分部大纲");
+      beatSheet.value = text;
       saveScriptDraft();
       showNotice("中文分部大纲已生成，可编辑后逐部展开。");
-    });
+    }, { presetsUnavailable });
   });
   $("#parts-clear").addEventListener("click", () => {
     scriptParts = [];
@@ -3197,7 +3663,12 @@
         idempotencyKey: draftKey,
         ...(charName ? { characterName: charName } : {})
       });
-      updateJob(data, payload, charName, series);
+      updateJob(data, {
+        ...payload,
+        imageRoles: references.map(({ role }) => role),
+        refVideoNames: refVideos.map(({ name }) => name),
+        refAudioNames: refAudios.map(({ name }) => name)
+      }, charName, series);
       if (data.job.status === "done" && status?.r2Enabled) {
         void request("/jobs/" + data.job.id).then((result) => {
           if (!localJobs.has(data.job.id) || jobActions.has(data.job.id)) return;
@@ -3245,6 +3716,7 @@
         selectedDialogueIndexes.add(turn.index);
         storyContext.text = text = turn.content;
         storyContext.speaker = turn.speaker;
+        storyContext.statusAnchors = turn.statusAnchors;
       }
     }
     prompt.value = text || "";
@@ -3256,11 +3728,27 @@
     references = keepReferences ? refs : refs.slice(0, limit);
     restoreCharacterDraft(!text);
     if (!keepReferences && refs.length > limit) showNotice("已添加至当前预设的图片上限。");
+    return true;
   }
 
   function recompose(job, source) {
-    const refs = (job.input?.images || []).map((uploaded) => ({ uploaded, role: "构图插图", label: "构图插图" }));
-    populateComposer(job.input?.prompt ?? job.prompt, refs, job.input?.preset || job.preset, source);
+    const { input } = job;
+    const refs = (input?.images || []).map((uploaded, i) => {
+      const role = input.imageRoles?.[i] || "构图插图";
+      return { uploaded, role, label: role };
+    });
+    if (!populateComposer(input?.prompt ?? job.prompt, refs, input?.preset || job.preset, source, { keepReferences: true })) return;
+    refVideos = (input?.ref_videos || []).map((uploaded, i) => ({ uploaded, name: input.refVideoNames?.[i] || "参考视频" }));
+    refAudios = (input?.ref_audios || []).map((uploaded, i) => ({ uploaded, name: input.refAudioNames?.[i] || "参考音频" }));
+    setSegmentSeconds(selectedPreset()?.defaultSeconds);
+    const restoredSeconds = setSegmentSeconds(input?.seconds ?? job.seconds);
+    const dimensions = (value) => value?.width && value?.height ? value.width + "x" + value.height : "";
+    optResolution.value = [dimensions(input), dimensions(job)].find((size) => size && [...optResolution.options].some((option) => option.value === size)) || "";
+    optInterpolate.value = typeof input?.interpolate === "boolean" ? String(input.interpolate) : "";
+    optSteps.value = Number.isInteger(input?.sampler_steps) ? input.sampler_steps : "";
+    if (restoredSeconds || optResolution.value || optInterpolate.value || optSteps.value || refVideos.length || refAudios.length) advancedBox.open = true;
+    renderComposer();
+    if (!input) showNotice("已恢复提示词与已知规格（旧归档不含原始参考素材或步数，可按需补充）。");
   }
 
   function waitForVideo(video, event, timeoutMs = 15_000) {
@@ -3306,8 +3794,10 @@
       if (isSiteLocked()) return;
       if (submitting) { showNotice("请等待当前任务提交完成。"); return; }
       const objectUrl = URL.createObjectURL(file);
-      const context = nextSeg ? { character: { name: job.characterName, id: job.series.charKey } }
-        : job.characterName ? { character: { name: job.characterName } } : null;
+      const context = nextSeg ? { character: { name: job.characterName, id: job.series.charKey } } : {
+        character: job.characterName ? { name: job.characterName } : null,
+        prevScene: { characterName: job.characterName || "", summary: summarizeJobContinuity(job) }
+      };
       const refs = [{ file, url: objectUrl, objectUrl, name, role: "构图插图", label: "构图插图" }];
       let text = nextSeg?.text || "@图片1 承接上一幕画面，";
       if (nextSeg) {
@@ -3665,17 +4155,17 @@
     return scope;
   }
 
-  function domStoryText(scope) {
+  function domStorySource(scope) {
     const a = getAnchors();
-    const raw = Array.from(scope.querySelectorAll(a.msgBody))
+    const bodies = [...scope.querySelectorAll(a.msgBody)];
+    return (bodies.length ? bodies : [scope])
       .filter((node) => !node.closest(a.msgThinking))
       .map((node) => {
         const copy = node.cloneNode(true);
-        for (const junk of copy.querySelectorAll(a.msgThinking + ", .magic-h3-inline-card, .generated-image-card, [data-rph-h3-btn], details")) junk.remove();
-        return (copy.innerText || copy.textContent || "").trim();
+        for (const junk of copy.querySelectorAll(a.msgThinking + ", .magic-h3-inline-card, .generated-image-card, [data-rph-h3-btn]")) junk.remove();
+        return copy.innerHTML;
       })
       .filter(Boolean).join("\n\n");
-    return cleanRpText(raw);
   }
 
   function messageIndex(scope, row, fallback) {
@@ -3722,7 +4212,7 @@
     let turns;
     if (history) {
       const images = new Map(rows.map((row) => [row.index, row.images]));
-      turns = history.messages.map((turn) => ({ ...turn, content: cleanRpText(turn.content), images: images.get(turn.index) || [] }));
+      turns = history.messages.map((turn) => ({ ...turn, statusAnchors: extractStatusAnchors(turn.content), content: cleanRpText(turn.content), images: images.get(turn.index) || [] }));
       dialogueHasEarlier = history.hasEarlier;
     } else {
       const eligible = beforeIndex === null ? rows : rows.filter(({ index }) => index < beforeIndex);
@@ -3733,7 +4223,8 @@
         const bubble = shell.querySelector(a.msgBubble) || shell;
         const isSelf = Boolean(bubble.closest(".msg-bubble--self") || shell.querySelector(".msg-bubble--self"));
         const speaker = isSelf ? storyContext.user?.name || "我" : storyContext.character?.name || "角色";
-        return { index, role: isSelf ? "user" : "assistant", isSelf, speaker, content: domStoryText(bubble), images };
+        const raw = domStorySource(bubble);
+        return { index, role: isSelf ? "user" : "assistant", isSelf, speaker, statusAnchors: extractStatusAnchors(raw), content: cleanRpText(raw), images };
       });
       dialogueHasEarlier = start > 0;
     }
@@ -3789,7 +4280,8 @@
     $("#dlg-last-4").disabled = $("#dlg-last-6").disabled = busy || !dialogueHistory.length;
     $("#dlg-clear").disabled = busy || (!selected.length && !lockedExcerpt);
     $("#dlg-load-more").hidden = !dialogueHasEarlier;
-    $("#dlg-load-more").disabled = includeChar.disabled = includeWorld.disabled = busy;
+    $("#dlg-load-more").disabled = includeChar.disabled = includeWorld.disabled = includePresets.disabled = busy;
+    renderRpPresets(busy);
     for (const input of dialogueList.querySelectorAll("input")) {
       input.checked = selectedDialogueIndexes.has(Number(input.dataset.dlgIndex));
       input.disabled = busy;
@@ -3804,6 +4296,7 @@
     dialoguePanel.hidden = !open;
     dialogueToggle.setAttribute("aria-expanded", String(open));
     dialogueToggle.textContent = open ? "收起" : "选对话";
+    if (open) renderRpPresets(submitting || Boolean(compilation));
   }
 
   function setDialogueSelection(indexes, replacement = "") {
@@ -3875,12 +4368,13 @@
 
     const domIsSelf = Boolean(scope.querySelector(".msg-bubble--self"));
     const currentIsSelf = vueScene?.current ? Boolean(vueScene.current.isSelf) : domIsSelf;
-    const text = vueScene?.current?.content ? cleanRpText(vueScene.current.content) : domStoryText(content);
+    const raw = vueScene?.current?.content || domStorySource(content);
     const preceding = vueScene?.preceding?.map((m) => ({ ...m, content: cleanRpText(m.content).slice(0, 420) })).filter((m) => m.content);
 
     return {
       context: {
-        text,
+        text: cleanRpText(raw),
+        statusAnchors: extractStatusAnchors(raw),
         speaker: vueScene?.current?.speaker || (currentIsSelf ? user?.name || "我" : character?.name || "角色"),
         character,
         user,

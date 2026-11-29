@@ -8,6 +8,7 @@ import worker from "../page/_worker.js";
 import { Bucket, FixedLengthStream, HTMLRewriter } from "./platform.mjs";
 
 const ADDON_JS = await readFile(new URL("../page/h3-video.js", import.meta.url), "utf8");
+const VISUAL_PROFILES_KEY = "rp_hub_h3_visual_profiles_v1";
 const ADDON_VERSION = "2.0.0";
 const AUTH_COOKIE_NAME = "__h3_auth";
 const MAX_IMAGE_BYTES = 20 * 1024 ** 2;
@@ -416,10 +417,12 @@ test("director compilation streams split UTF-8 deltas with live progress and acc
   assert.equal($("#notice").textContent, "正在生成分镜… " + first.length + " 字");
   assert.equal($("#prompt").value, original);
   stream.enqueue(event(second));
+  stream.enqueue(encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":21,"completion_tokens":9}}\n\n'));
   stream.enqueue(encoder.encode("data: [DONE]\n\n"));
   stream.close();
   await settleAddon();
   assert.equal($("#prompt").value, first + second);
+  assert.match($("#debug-meta").textContent, /finish_reason: stop.*21 \/ 9/);
 
   $("#undo-compile").click();
   assert.equal($("#prompt").value, original);
@@ -427,6 +430,280 @@ test("director compilation streams split UTF-8 deltas with live progress and acc
   await settleAddon();
   assert.equal($("#prompt").value, fallback);
   assert.deepEqual(calls.filter((call) => call.url === chatEndpoint).map(({ init }) => JSON.parse(init.body).stream), [true, true]);
+});
+
+test("B09 keeps a short truncated draft, continues the full protocol, and preserves undo", async (t) => {
+  const original = "她从窗前转过身来。";
+  const partial = "subj";
+  const complete = directorUnit("Arrival", "A woman at the window.", "She turns from the light.");
+  const truncated = (finish_reason) => Response.json({ choices: [{ message: { content: partial }, finish_reason }] });
+  const outputs = [truncated("length"), chatReply(complete), truncated("max_tokens"), truncated("length")];
+  const { $, window, calls } = await openAddon(t, { fetchChat: () => outputs.shift() });
+  $("#prompt").value = original;
+  $("#compile").click();
+  await settleAddon();
+  assert.equal($("#prompt").value, partial);
+  assert.match($("#notice").textContent, /finish_reason: length.*已保留草稿/);
+  assert.equal($("#refine-bar").hidden, false);
+  assert.equal($("#refine-continue").hidden, false);
+  $("#refine-continue").click();
+  await settleAddon();
+  const { messages } = JSON.parse(calls.at(-1).init.body);
+  assert.match(messages[0].content, /continue the truncated director protocol.*complete finished protocol/);
+  assert.ok(messages[1].content.endsWith("\n\n" + partial));
+  assert.equal($("#prompt").value, complete);
+  assert.equal($("#refine-continue").hidden, true);
+  assert.equal($("#undo-compile").hidden, false);
+  $("#undo-compile").click();
+  assert.equal($("#prompt").value, partial);
+  assert.equal($("#refine-continue").hidden, true);
+  $("#prompt").value = original;
+  $("#prompt").dispatchEvent(new window.Event("input"));
+  $("#compile").click();
+  await settleAddon();
+  assert.match($("#notice").textContent, /finish_reason: max_tokens/);
+  $("#undo-compile").click();
+  assert.equal($("#refine-continue").hidden, true);
+  $("#compile").click();
+  await settleAddon();
+  $("#prompt").value = original;
+  $("#prompt").dispatchEvent(new window.Event("input"));
+  assert.equal($("#refine-continue").hidden, true);
+});
+
+test("B08 extracts visual status from Vue and DOM turns without sending game stats as story", async (t) => {
+  const raw = '<think><div class="status">当前地点：私密推理</div></think>' +
+    '<div class="quest-hud"><b>状态栏</b> 当前地点：雨夜码头 服装状态：湿透的外套 好感度：99' +
+    '<div>隐藏状态：private variable</div></div>\n天气：小雨\n天气: 小雨\n体力：85\n她解开缆绳。';
+  for (const live of [true, false]) {
+    const turn = { index: 1, role: "assistant", speaker: "角色", content: raw };
+    const { $, clickMessage, calls } = await openAddon(t, {
+      html: '<div data-chat-index="1">' + message('<div class="markdown-body">' + raw + '</div>') + '</div>',
+      externalMock: live ? { h3Context: { history: () => ({ messages: [turn] }) } } : null,
+      fetchChat: () => chatReply("她在雨夜解开缆绳。")
+    });
+    clickMessage(".message-action-bar");
+    await settleAddon();
+    assert.equal($("#prompt").value, "她解开缆绳。");
+    $("#compile").click();
+    await settleAddon();
+    const input = JSON.parse(calls.at(-1).init.body).messages[1].content;
+    assert.match(input, /<当前场景与服装状态>\n当前地点：雨夜码头\n服装状态：湿透的外套\n天气：小雨\n\n/);
+    assert.match(input, /<本次必须忠实拍摄的原文>\n\[角色\] 她解开缆绳。\n\n/);
+    assert.doesNotMatch(input, /好感度|隐藏状态|private variable|体力|私密推理/);
+  }
+});
+
+test("B01/B04/B12/B23/B24 use selected context, override portrait, and debug the redacted final request", async (t) => {
+  const prefsKey = "rph-h3-compile-prefs-v2", customKey = "rph-h3-custom-ai-v1";
+  const sitePass = "site-only-secret";
+  const directorExtra = "Use tungsten light and avoid overhead shots.";
+  const content = "她沿着码头走向灯塔，说话时回头。";
+  const turn = { index: 1, content, speaker: "角色" };
+  const worldArgs = [];
+  const live = { presets: [
+    { name: "灯光", content: "柔和天光 h3video###internal card###" },
+    { name: "H3 视频分镜", content: "Recursive instructions" },
+    { enabled: false, content: "Disabled instructions" }
+  ] };
+  let clipboard;
+  const { $, window, calls } = await openAddon(t, {
+    html: '<div id="app"></div>',
+    externalMock: { h3Context: {
+      history: () => ({ messages: [turn], worldInfo: "Unfiltered world" }),
+      worldInfo(text) { worldArgs.push(text); return text?.includes("灯塔") ? "灯塔：顶层亮着绿灯。" : ""; }
+    } },
+    setup(win) {
+      win.document.querySelector("#app").__vue_app__ = { _instance: { proxy: live } };
+      win.localStorage.setItem("rp_hub_sync_password_v1", sitePass);
+      win.localStorage.setItem(customKey, JSON.stringify({ omitTemp: true, maxTokens: 8192, useProxy: true }));
+      Object.defineProperty(win.navigator, "clipboard", { value: { async writeText(value) { clipboard = value; } } });
+    },
+    fetchChat(_url, init) {
+      const { apiKey } = JSON.parse(init.body);
+      if (apiKey !== chatKey) return Response.json({ error: { message: "转发测试拒绝 " + apiKey } }, { status: 502 });
+      return Response.json({ choices: [{ message: { content: "镜头推向灯塔。" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 37, completion_tokens: 11, completion_tokens_details: { reasoning_tokens: 3 } } });
+    }
+  });
+  assert.equal($("#ctx-include-presets").checked, false);
+  assert.equal($("#debug-box").hidden, true);
+  $("#dlg-only-cur").click();
+  $("#opt-resolution").value = "1280x720";
+  $("#ctx-include-presets").checked = true;
+  $("#ctx-include-presets").dispatchEvent(new window.Event("change"));
+  $("#director-extra").value = directorExtra;
+  $("#director-extra").dispatchEvent(new window.Event("input"));
+  const prefs = JSON.parse(window.localStorage.getItem(prefsKey));
+  assert.equal(prefs.directorExtra, directorExtra);
+  assert.equal(prefs.includePresets, true);
+  $("#compile").click();
+  await settleAddon();
+
+  const first = calls.at(-1);
+  const { endpoint, apiKey, payload } = JSON.parse(first.init.body);
+  assert.equal(first.path, api + "/chat-proxy");
+  assert.equal(first.init.credentials, "same-origin");
+  assert.equal(first.init.redirect, "error");
+  assert.equal(new Headers(first.init.headers).get("x-rp-sync-password"), sitePass);
+  assert.equal(endpoint, chatEndpoint);
+  assert.equal(apiKey, chatKey);
+  assert.equal(payload.model, chatSettings.model);
+  assert.equal(Object.hasOwn(payload, "temperature"), false);
+  assert.equal(payload.max_tokens, 8192);
+  assert.ok(payload.messages[0].content.endsWith("\n" + directorExtra));
+  const input = payload.messages[1].content;
+  assert.match(input, /^<拍摄规格>\n[^\n]+画幅：横屏 16:9｜分辨率：1280×720/);
+  assert.equal(worldArgs.at(-1), "[角色] " + content);
+  assert.match(input, /<世界观与设定摘要>\n灯塔：顶层亮着绿灯。/);
+  assert.match(input, /<RP-Hub 启用预设补充>\n\[灯光\] 柔和天光/);
+  assert.doesNotMatch(input, /Unfiltered world|Recursive instructions|Disabled instructions|internal card/);
+  assert.equal($("#debug-box").hidden, false);
+  assert.deepEqual(JSON.parse($("#debug-payload").textContent), { endpoint, viaProxy: true, body: payload });
+  assert.match($("#debug-meta").textContent, /current-chat.*proxy.*\d+ ms.*finish_reason: stop.*37 \/ 11 \/ 3/);
+  $("#debug-copy").click();
+  await settleAddon();
+  assert.equal(clipboard, $("#debug-payload").textContent);
+  assert.ok(!clipboard.includes(chatKey) && !clipboard.includes(sitePass));
+  assert.doesNotMatch(clipboard, /apiKey|Authorization/);
+
+  live.presets = null;
+  $("#director-extra-clear").click();
+  $("#custom-ai-enabled").checked = true;
+  $("#custom-ai-url").value = "https://independent.example/v1";
+  $("#custom-ai-key").value = "independent-api-secret";
+  $("#custom-ai-model").value = "independent-model";
+  $("#custom-ai-enabled").dispatchEvent(new window.Event("change"));
+  $("#compile").click();
+  await settleAddon();
+  const second = JSON.parse(calls.at(-1).init.body);
+  assert.equal(second.endpoint, "https://independent.example/v1/chat/completions");
+  assert.equal(second.apiKey, "independent-api-secret");
+  assert.equal(second.payload.model, "independent-model");
+  assert.equal(second.payload.max_tokens, 8192);
+  assert.equal(Object.hasOwn(second.payload, "temperature"), false);
+  assert.doesNotMatch(second.payload.messages[0].content, /tungsten/);
+  assert.doesNotMatch(second.payload.messages[1].content, /RP-Hub 启用预设补充/);
+  assert.match($("#debug-meta").textContent, /接口未返回用量.*RP-Hub 启用预设不可用.*转发测试拒绝 \[已隐藏\]/);
+  assert.doesNotMatch($("#debug-meta").textContent + $("#debug-payload").textContent + $("#notice").textContent, /independent-api-secret/);
+  $("#custom-ai-clear").click();
+  assert.equal($("#custom-ai-omit-temp").checked, false);
+  assert.equal($("#custom-ai-max-tokens").value, "");
+  assert.equal($("#custom-ai-proxy").checked, false);
+  assert.equal(window.localStorage.getItem(customKey), null);
+});
+
+test("B01 selects individual RP-Hub presets and caps their combined compiler input at 6,000 characters", async (t) => {
+  const legacy = "Legacy preset context";
+  let items = [
+    { key: "lighting", name: "灯光", enabled: true, content: "傍晚柔光" },
+    { key: "wardrobe", name: "服装", enabled: true, content: "沿用白衬衫" },
+    { key: "camera", name: "运镜", enabled: false, content: "C".repeat(6100) }
+  ];
+  const { $, window, calls } = await openAddon(t, {
+    externalMock: { h3Context: { presetList: () => items, presets: () => legacy } },
+    fetchChat: () => chatReply("镜头推向灯塔。")
+  });
+  const selected = () => JSON.parse(window.localStorage.getItem("rph-h3-compile-prefs-v2")).selectedPresets;
+  const check = (key) => $('[data-preset-key="' + key + '"]');
+  const compile = async () => {
+    $("#prompt").value = "她走向灯塔。";
+    $("#compile").click();
+    await settleAddon();
+    return JSON.parse(calls.filter(({ url }) => url === chatEndpoint).at(-1).init.body).messages[1].content;
+  };
+
+  $("#toggle-dialogue-picker").click();
+  assert.equal($("#rp-presets-panel").hidden, true);
+  $("#ctx-include-presets").click();
+  assert.equal($("#rp-presets-panel").hidden, false);
+  assert.equal(selected(), null);
+  assert.deepEqual([check("lighting").checked, check("wardrobe").checked, check("camera").checked], [true, true, false]);
+  assert.match(check("camera").parentElement.textContent, /运镜未启用.*字/);
+  assert.match($("#rp-presets-summary").textContent, /已选 2 \/ 3 条/);
+
+  check("lighting").click();
+  check("camera").click();
+  assert.deepEqual(selected(), ["wardrobe", "camera"]);
+  const input = await compile();
+  const supplemental = input.match(/<RP-Hub 启用预设补充>\n([\s\S]*?)\n\n</)[1];
+  assert.equal(supplemental, "[服装] 沿用白衬衫\n\n[运镜] " + "C".repeat(6000 - "[服装] 沿用白衬衫\n\n[运镜] ".length));
+  assert.doesNotMatch(input, /傍晚柔光|Legacy preset context/);
+
+  $("#rp-presets-all").click();
+  assert.deepEqual(selected(), ["lighting", "wardrobe", "camera"]);
+  $("#rp-presets-clear").click();
+  assert.deepEqual(selected(), []);
+  assert.doesNotMatch(await compile(), /RP-Hub 启用预设补充/);
+  $("#rp-presets-enabled").click();
+  assert.equal(selected(), null);
+  items[2].enabled = true;
+  assert.match(await compile(), /\[运镜\] C+/);
+  items = null;
+  assert.match(await compile(), /<RP-Hub 启用预设补充>\nLegacy preset context/);
+  assert.equal($("#rp-presets-summary").textContent, "当前未能读取到 RP-Hub 预设列表");
+  assert.doesNotMatch($("#debug-meta").textContent, /RP-Hub 启用预设不可用/);
+  $("#ctx-include-presets").click();
+  assert.equal($("#rp-presets-panel").hidden, true);
+});
+
+test("B13 sends optional vision in a single request, abbreviates images in debug, and explains HTTP 400/422", async (t) => {
+  const key = "rp-images/characters/林晚/photo";
+  const imageUrl = origin + "/image/api/image?key=" + encodeURIComponent(key);
+  const encoded = "data:image/jpeg;base64," + "A".repeat(2048);
+  let decodes = 0;
+  let responseStatus = 200;
+  const { $, window, calls } = await openAddon(t, {
+    url: origin + "/#" + new URLSearchParams({ h3Image: key, h3Char: "林晚" }),
+    initialTab: null,
+    setup(win) {
+      win.HTMLImageElement.prototype.decode = async function () {
+        decodes++;
+        assert.equal(this.src, imageUrl);
+        Object.defineProperties(this, { naturalWidth: { value: 1600 }, naturalHeight: { value: 900 } });
+      };
+      win.HTMLCanvasElement.prototype.getContext = function () {
+        return { drawImage: (_image, x, y, width, height) => assert.deepEqual([x, y, width, height], [0, 0, 768, 432]) };
+      };
+      win.HTMLCanvasElement.prototype.toDataURL = function (type, quality) {
+        assert.deepEqual([type, quality], ["image/jpeg", 0.82]);
+        return encoded;
+      };
+    },
+    fetchChat() { return responseStatus === 200 ? chatReply("她沿着栏杆走向码头。") : new Response(null, { status: responseStatus }); }
+  });
+  const chatCalls = () => calls.filter(({ url }) => url === chatEndpoint);
+  const lastContent = () => JSON.parse(chatCalls().at(-1).init.body).messages[1].content;
+  const compile = async () => { $("#compile").click(); await settleAddon(); };
+
+  assert.equal($("#opt-vision").checked, false);
+  await compile();
+  assert.equal(chatCalls().length, 1);
+  assert.equal(typeof lastContent(), "string");
+  assert.equal(decodes, 0);
+
+  $("#opt-vision").click();
+  assert.equal(JSON.parse(window.localStorage.getItem("rph-h3-compile-prefs-v2")).vision, true);
+  await compile();
+  assert.equal(chatCalls().length, 2);
+  const [text, label, image] = lastContent();
+  assert.equal(lastContent().length, 3);
+  assert.equal(text.type, "text");
+  assert.match(text.text, /<人物与参考图映射>.*@图片1/s);
+  assert.deepEqual(label, { type: "text", text: "参考图 @图片1（构图插图）：" });
+  assert.deepEqual(image, { type: "image_url", image_url: { url: encoded } });
+  const debugImage = JSON.parse($("#debug-payload").textContent).body.messages[1].content[2];
+  assert.equal(debugImage.image_url.url, "data:image/jpeg;base64,<" + encoded.length + " chars>");
+  assert.equal($("#debug-payload").textContent.includes(encoded), false);
+
+  window.HTMLImageElement.prototype.decode = async () => { throw new Error("unreadable image"); };
+  for (const status of [400, 422]) {
+    responseStatus = status;
+    await compile();
+    assert.equal(lastContent()[2].image_url.url, imageUrl);
+    assert.match($("#notice").textContent, /请取消勾选「让分镜模型看图」或切换支持视觉的模型/);
+  }
+  assert.equal(chatCalls().length, 4);
 });
 
 test("protocol lint, timeline and all four local refinements preserve undo", async (t) => {
@@ -474,6 +751,83 @@ test("protocol lint, timeline and all four local refinements preserve undo", asy
     assert.equal($("#prompt").value, bad);
   }
   assert.equal(calls.filter((call) => call.url === chatEndpoint).length, 4);
+});
+
+test("B24 chat proxy enforces auth and CSRF, rejects unsafe inputs, and streams the upstream response", async (t) => {
+  const proxy = api + "/chat-proxy";
+  const settings = { ...env, H3_CARD_CODE: 'card-"secret"' };
+  const payload = { model: "test", stream: true, messages: [{ role: "user", content: "雨夜" }] };
+  const body = { endpoint: chatEndpoint, apiKey: " " + chatKey + " ", payload };
+  const call = (value = body, from = origin, auth = true) => {
+    const init = jsonBody(value);
+    init.headers.origin = from;
+    return worker.fetch(req(proxy, auth ? withAuth(init) : init), settings, makeContext());
+  };
+  const outbound = [];
+  let upstream;
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (url, init) => { outbound.push({ url, init }); return upstream; };
+  assert.equal((await call(body, origin, false)).status, 401);
+  assert.equal((await call(body, "https://other.example")).status, 403);
+  for (const endpoint of ["", "https://127.0.0.1/", "https://192.168.1.2/", "https://some.lan/", "https://hidden.onion/",
+    origin + proxy, chatEndpoint + "#", "https://user:pass@chat.example/"]) {
+    assert.equal((await call({ ...body, endpoint })).status, 400, endpoint);
+  }
+  for (const apiKey of [true, "a\nb", "a\0b", "a".repeat(513)]) assert.equal((await call({ ...body, apiKey })).status, 400);
+  assert.equal((await call({ ...body, payload: [] })).status, 400);
+  assert.equal((await call({ ...body, payload: { content: "a".repeat(4 * 1024 * 1024) } })).status, 413);
+  assert.equal(outbound.length, 0);
+
+  let canceled = false;
+  upstream = new Response(new ReadableStream({ cancel() { canceled = true; } }), {
+    status: 307, headers: { Location: "https://other.example" }
+  });
+  const redirect = await call();
+  assert.equal(redirect.status, 502);
+  assert.equal((await redirect.json()).error.code, "proxy_redirect_blocked");
+  assert.equal(canceled, true);
+  const { url, init } = outbound[0];
+  assert.equal(url, chatEndpoint);
+  assert.equal(init.method, "POST");
+  assert.equal(init.redirect, "manual");
+  assert.equal(init.signal.aborted, false);
+  assert.deepEqual(JSON.parse(init.body), payload);
+  assert.deepEqual(Object.fromEntries(new Headers(init.headers)), {
+    authorization: "Bearer " + chatKey, "content-type": "application/json"
+  });
+
+  let stream;
+  const encoder = new TextEncoder();
+  upstream = new Response(new ReadableStream({ start(controller) { stream = controller; } }), {
+    headers: { "Content-Type": "text/event-stream; charset=utf-8" }
+  });
+  const sse = await call();
+  assert.equal(sse.headers.get("content-type"), "text/event-stream; charset=utf-8");
+  assert.equal(sse.headers.get("cache-control"), "no-store");
+  const reader = sse.body.getReader();
+  stream.enqueue(encoder.encode("data: first\n\n"));
+  assert.equal(new TextDecoder().decode((await reader.read()).value), "data: first\n\n");
+  stream.close();
+  assert.equal((await reader.read()).done, true);
+
+  const answer = { choices: [{ message: { content: "完成" } }] };
+  upstream = Response.json(answer, { status: 201 });
+  const auth = await worker.fetch(req(api + "/auth", jsonBody({ passphrase: settings.H3_ACCESS_TOKEN })), settings, makeContext());
+  const noKey = jsonBody({ endpoint: chatEndpoint, payload });
+  noKey.headers.cookie = auth.headers.get("set-cookie").split(";", 1)[0];
+  const json = await worker.fetch(req(proxy, noKey), settings, makeContext());
+  assert.equal(json.status, 201);
+  assert.deepEqual(await json.json(), answer);
+  assert.equal(new Headers(outbound.at(-1).init.headers).has("Authorization"), false);
+
+  const secrets = [settings.H3_CARD_CODE, settings.RP_SYNC_PASSWORD, settings.H3_ACCESS_TOKEN].join(" / ");
+  upstream = Response.json({ error: { message: secrets } }, { status: 429 });
+  const rejected = await call();
+  assert.equal(rejected.status, 429);
+  assert.equal((await rejected.json()).error.message, "[已隐藏] / [已隐藏] / [已隐藏]");
+  upstream = new Response(secrets, { status: 400 });
+  assert.equal(await (await call()).text(), "[已隐藏] / [已隐藏] / [已隐藏]");
 });
 
 test("Worker enforces RP_SYNC_PASSWORD, verifies custom baseUrl+cardCode live, blocks SSRF, caches presets, and paginates/filters R2 library", async (t) => {
@@ -1180,7 +1534,6 @@ test("sidebar loads recent dialogue and the Subject Bible restores and gates imp
       return { character, user: { name: "阿明" }, worldInfo, messages: [{ index: 12, speaker: character.name, content: "她站在门边。" }], hasEarlier: false };
     }
   } };
-  const bibleKey = "rph-h3-subject-bible-v1";
   const bible = "An adult woman with straight black hair, a white cotton shirt and a low, breathy voice.";
   const { $, window, calls } = await openAddon(t, {
     externalMock, initialTab: null,
@@ -1202,12 +1555,12 @@ test("sidebar loads recent dialogue and the Subject Bible restores and gates imp
   assert.match(extraction[0].content, /objective English visual profile/);
   assert.equal(extraction[1].content, character.appearance);
   assert.equal($("#bible-text").value, bible);
-  const saved = window.localStorage.getItem(bibleKey);
-  assert.deepEqual(JSON.parse(saved), { [character.id]: bible });
+  const saved = window.localStorage.getItem(VISUAL_PROFILES_KEY);
+  assert.equal(JSON.parse(saved)[character.id].bible, bible);
 
   const reopened = await openAddon(t, {
     externalMock,
-    setup(win) { win.localStorage.setItem(bibleKey, saved); },
+    setup(win) { win.localStorage.setItem(VISUAL_PROFILES_KEY, saved); },
     fetchChat() { return chatReply("她在门边找到了来信。"); }
   });
   const again = reopened.$;
@@ -1231,6 +1584,129 @@ test("sidebar loads recent dialogue and the Subject Bible restores and gates imp
   body = JSON.parse(reopened.calls.filter((call) => call.url === chatEndpoint).at(-1).init.body);
   assert.doesNotMatch(body.messages[1].content, /<锁定角色视觉档案|straight black hair|黑长发|她在门边找到了来信/);
   assert.match(body.messages[1].content, /<世界观与设定摘要>/);
+});
+
+test("legacy Subject Bible migrates into the synchronized character visual profile", async (t) => {
+  const legacyKey = "rph-h3-subject-bible-v1";
+  const character = { id: "lin-wan", name: "林晚" };
+  const bible = "Straight black hair and a white cotton shirt.";
+  const legacy = JSON.stringify({ [character.id]: bible });
+  const core = await readFile(new URL("../page/core.js", import.meta.url), "utf8");
+  const { $, window } = await openAddon(t, {
+    externalMock: { h3Context: { character: () => character } },
+    setup(win) {
+      win.TextEncoder = TextEncoder;
+      win.eval(core);
+      win.localStorage.setItem(legacyKey, legacy);
+    }
+  });
+  assert.equal(window.RPCore.appKey(VISUAL_PROFILES_KEY), true);
+  assert.equal($("#bible-text").value, bible);
+  const profile = () => JSON.parse(window.localStorage.getItem(VISUAL_PROFILES_KEY))[character.id];
+  assert.deepEqual(profile(), {
+    v: 1, bible, autoLoad: false, defaultVariantId: "default",
+    variants: [{ id: "default", name: "默认形态", slots: { front: null, side: null, back: null, face: null, prop: null } }]
+  });
+  $("#bible-clear").click();
+  $("dialog").close();
+  window.RPH_H3_OPEN("compose");
+  assert.equal($("#bible-text").value, "");
+  assert.equal(profile().bible, "");
+  assert.equal(window.localStorage.getItem(legacyKey), legacy);
+});
+
+test("B03/B05 visual profile binds gallery slots per variant, maps characters, and restores auto-load", async (t) => {
+  const character = { id: "lin-wan", name: "林晚" };
+  const keys = ["front", "face"].map((slot) => "rp-images/characters/林晚/" + slot);
+  const urls = keys.map((key) => origin + "/image/api/image?key=" + encodeURIComponent(key));
+  const externalMock = { h3Context: { character: () => character } };
+  const installPresets = (win) => {
+    const fetch = win.fetch;
+    win.fetch = async (url, init) => {
+      const path = new URL(url, origin).pathname;
+      if (path === api + "/presets") return Response.json({ presets: [{ ...portrait, maxImages: 2 }, { ...landscape, maxImages: 1 }] });
+      if (path === "/image/api/library") return Response.json({ characters: [{ name: character.name, images: keys.map((key) => ({ key })) }] });
+      return fetch(url, init);
+    };
+  };
+  const { $, ui, window, calls } = await openAddon(t, {
+    externalMock, setup: installPresets, fetchChat: () => chatReply("她走进灯下。")
+  });
+  const profile = () => JSON.parse(window.localStorage.getItem(VISUAL_PROFILES_KEY))[character.id];
+  const variants = $("#profile-variant");
+  const refs = () => [...ui.querySelectorAll("#refs img")].map((img) => img.src);
+  const clearRefs = () => { while ($("#refs .remove")) $("#refs .remove").click(); };
+  $("#bible-box").open = true;
+  assert.equal($("#profile-del-variant").disabled, true);
+  $("#profile-variant-name").value = "礼服";
+  $("#profile-add-variant").click();
+  const variantId = variants.value;
+  assert.notEqual(variantId, "default");
+  assert.deepEqual([...variants.options].map((option) => option.textContent), ["默认形态", "礼服"]);
+
+  for (const [index, [slot, label]] of [["front", "正面全身"], ["face", "面部特写"]].entries()) {
+    $('[data-slot-pick="' + slot + '"]').click();
+    await settleAddon();
+    assert.equal($("#gallery-picker").hidden, false);
+    assert.equal($("#gallery-slot-hint").textContent, "请点击一张图片绑定到「" + label + "」");
+    ui.querySelectorAll("#gallery-grid button")[index].click();
+    assert.equal($("#gallery-picker").hidden, true);
+    assert.equal(refs().length, 0);
+    assert.deepEqual(profile().variants[1].slots[slot], { key: keys[index], url: urls[index] });
+    const thumb = $('[data-slot-pick="' + slot + '"]').closest(".profile-slot").querySelector("img");
+    assert.equal(new URL(thumb.src).pathname, "/image/api/thumb");
+    thumb.dispatchEvent(new window.Event("error"));
+    assert.equal(thumb.src, urls[index]);
+  }
+  assert.match($("#bible-box summary").textContent, /已锁定 · 2 图/);
+  $('[data-slot-pick="side"]').click();
+  $("#gallery-close").click();
+  $("#pick-gallery").click();
+  assert.equal($("#gallery-slot-hint").hidden, true);
+  $("#gallery-close").click();
+
+  variants.value = "default";
+  variants.dispatchEvent(new window.Event("change"));
+  assert.equal(ui.querySelectorAll("#profile-slots img").length, 0);
+  $("#profile-del-variant").click();
+  assert.deepEqual([...variants.options].map((option) => option.value), [variantId]);
+  assert.equal($("#profile-del-variant").disabled, true);
+  assert.equal(profile().defaultVariantId, variantId);
+  $("#profile-load-refs").click();
+  $("#profile-load-refs").click();
+  assert.deepEqual(refs(), urls);
+
+  const compile = async () => {
+    $("#compile").click();
+    await settleAddon();
+    return JSON.parse(calls.filter(({ url }) => url === chatEndpoint).at(-1).init.body).messages[1].content;
+  };
+  assert.match(await compile(), /@图片1（林晚 · 正面全身）、@图片2（林晚 · 面部特写）/);
+  $("#refs .ref-role").click();
+  assert.match(await compile(), /@图片1（林晚 · 人物外观）、@图片2（林晚 · 面部特写）/);
+
+  clearRefs();
+  $("#preset").value = landscape.name;
+  $("#preset").dispatchEvent(new window.Event("change"));
+  $("#profile-load-refs").click();
+  assert.deepEqual(refs(), urls.slice(0, 1));
+  assert.match($("#notice").textContent, /三视图超出当前预设图片上限，已优先载入前 1 张/);
+  clearRefs();
+  $("#profile-auto-load").click();
+  assert.equal(profile().autoLoad, true);
+  $("dialog").close();
+  window.RPH_H3_OPEN("compose");
+  await settleAddon();
+  assert.deepEqual(refs(), urls.slice(0, 1));
+
+  const saved = window.localStorage.getItem(VISUAL_PROFILES_KEY);
+  const reopened = await openAddon(t, { externalMock, setup(win) {
+    installPresets(win);
+    win.localStorage.setItem(VISUAL_PROFILES_KEY, saved);
+  } });
+  assert.equal(reopened.$("#profile-auto-load").checked, true);
+  assert.equal(reopened.$("#profile-variant").value, variantId);
+  assert.deepEqual([...reopened.ui.querySelectorAll("#refs img")].map((img) => img.src), urls);
 });
 
 test("highlighted text stays locked while browsing and releases when choosing a turn or restoring the whole message", async (t) => {
@@ -1477,15 +1953,20 @@ test("gallery handoff opens the composer and picker uses the protected character
   assert.equal(job.images.length, 2);
 });
 
-test("completed cards support tail and current frame capture and conditionally offer a working upscale action", async (t) => {
-  const archived = { h3JobId: id, prompt: "雨中相见", preset: portrait.name, characterName: "林晚" };
+test("B17 completed cards carry the previous scene into single-clip compilation and still support current capture and upscale", async (t) => {
+  const subject = "A woman in a wet white coat. " + "x".repeat(600) + "SUBJECT OVERFLOW";
+  const retention = "Keep the coat and camera axis fixed. " + "y".repeat(350) + "RETENTION OVERFLOW";
+  const tail = "She holds the door open under blue light. " + "z".repeat(450) + "SHOT OVERFLOW";
+  const prior = directorUnit("A rainy meeting.", subject, tail).replace("Keep the coat and camera axis fixed.", retention);
+  const archived = { h3JobId: id, prompt: prior, preset: portrait.name, characterName: "林晚" };
   const up = { name: "up_2x", label: "超分", family: "upscale", inputKind: "video", available: true };
   let presets = [portrait];
   const uploads = [];
   const jobs = [];
   const frames = [];
-  const { $, ui, window } = await openAddon(t, {
+  const { $, ui, window, calls } = await openAddon(t, {
     initialTab: "library",
+    fetchChat: () => chatReply("她收起雨伞，走进门厅。"),
     setup(win) {
       const fetch = win.fetch;
       win.fetch = async (url, init) => {
@@ -1547,6 +2028,18 @@ test("completed cards support tail and current frame capture and conditionally o
   assert.equal($("#prompt").value, "@图片1 承接上一幕画面，");
   assert.equal($("#refs img").src, "blob:" + origin + "/frame");
   assert.match($("#notice").textContent, /已截取视频画面作为 @图片1/);
+  $("#prompt").value += "她收起雨伞，走进门厅。";
+  $("#compile").click();
+  await settleAddon();
+  const input = JSON.parse(calls.find(({ url }) => url === chatEndpoint).init.body).messages[1].content;
+  assert.match(input, /可用参考素材：@图片1（构图插图）/);
+  const continuity = input.match(/<上一幕成片承接状态（@图片1 为上一段截帧，须延续人物外貌、服装与环境，严禁重演上一段动作）>\n([\s\S]*?)\n\n</)[1];
+  assert.deepEqual(continuity.split("\n"), [
+    "subject_definitions: " + ("<Subject 1>: " + subject).slice(0, 500),
+    "retention_analysis: " + retention.slice(0, 300),
+    ("[Shot 4] At 00:11.000: " + tail).slice(0, 400)
+  ]);
+  assert.match(input, /<本次必须忠实拍摄的原文>\n@图片1 承接上一幕画面，她收起雨伞，走进门厅。/);
 
   presets = [portrait, up];
   $("#library-tab").click();
@@ -1724,6 +2217,87 @@ test("advanced overrides are sent only when explicitly selected", async (t) => {
   assert.deepEqual([custom.width, custom.height, custom.sampler_steps], [720, 1280, 28]);
 });
 
+test("B15/B16 recompose recovers a local job and the known specs of a legacy R2 archive", async (t) => {
+  const legacy = { h3JobId: id + 1, preset: landscape.name, prompt: "旧归档的傍晚港口。", width: 720, height: 1280, seconds: 30 };
+  const { $, ui, window, calls, clickMessage } = await openAddon(t, {
+    html: message('<div class="markdown-body">她提起桌上的帽子。<div class="generated-image-card">' +
+      '<img src="https://images.example/hat.png"></div></div>'),
+    setup(win) {
+      win.HTMLMediaElement.prototype.pause = () => {};
+      const fetch = win.fetch;
+      win.fetch = (url, init) => new URL(url, origin).pathname === api + "/library"
+        ? Response.json({ items: [legacy], totalCount: 1, hasMore: false }) : fetch(url, init);
+    },
+    fetchChat: () => Response.json({ job: { id, status: "done" } })
+  });
+  clickMessage(".message-action-bar");
+  $("#preset").value = landscape.name;
+  $("#preset").dispatchEvent(new window.Event("change"));
+  $(".ref-role").click();
+  assert.match($(".ref-role").textContent, /场景环境/);
+  for (const [kind, name] of [["video", "motion.mp4"], ["audio", "voice.mp3"]]) {
+    const input = $("#ref-" + kind + "-input");
+    Object.defineProperty(input, "files", { value: [new window.File(["media"], name)] });
+    input.dispatchEvent(new window.Event("change"));
+  }
+  $("#opt-seconds").value = "15";
+  $("#opt-resolution").value = "1280x720";
+  $("#opt-interpolate").value = "false";
+  $("#opt-steps").value = "28";
+  const originalPrompt = $("#prompt").value;
+  $("#job-form").requestSubmit();
+  await settleAddon();
+  const jobRequests = () => calls.filter((call) => call.path === api + "/jobs").map((call) => JSON.parse(call.init.body));
+  const [submitted] = jobRequests();
+  assert.ok(submitted);
+  const { idempotencyKey, ...videoInput } = submitted;
+  assert.ok(idempotencyKey);
+  assert.deepEqual(videoInput, {
+    preset: landscape.name, prompt: originalPrompt, images: ["uploaded-asset"], seconds: 15,
+    width: 1280, height: 720, interpolate: false, sampler_steps: 28,
+    ref_videos: ["uploaded-asset"], ref_audios: ["uploaded-asset"]
+  });
+  const recompose = (id) => [...ui.querySelectorAll('[data-job-id="' + id + '"] button')]
+    .find((button) => button.textContent === "再来一条").click();
+
+  $("#compose-tab").click();
+  $("#preset").value = portrait.name;
+  $("#preset").dispatchEvent(new window.Event("change"));
+  for (const selector of ["#opt-resolution", "#opt-interpolate", "#opt-steps"]) $(selector).value = "";
+  $("#advanced-box").open = false;
+  $("#library-tab").click();
+  recompose(id);
+  assert.equal($("#prompt").value, originalPrompt);
+  assert.match($(".ref-role").textContent, /场景环境/);
+  assert.match($("#ref-videos").textContent, /motion\.mp4/);
+  assert.match($("#ref-audios").textContent, /voice\.mp3/);
+  assert.equal($("#preset").value, landscape.name);
+  assert.equal($("#opt-seconds").value, "15");
+  assert.equal($("#opt-resolution").value, "1280x720");
+  assert.equal($("#opt-interpolate").value, "false");
+  assert.equal($("#opt-steps").value, "28");
+  assert.equal($("#advanced-box").open, true);
+  $("#job-form").requestSubmit();
+  await settleAddon();
+  const { idempotencyKey: secondKey, ...retried } = jobRequests()[1];
+  assert.notEqual(secondKey, idempotencyKey);
+  assert.deepEqual(retried, videoInput);
+  assert.equal(calls.filter((call) => call.path === api + "/uploads").length, 3);
+
+  $("#advanced-box").open = false;
+  recompose(legacy.h3JobId);
+  assert.equal($("#prompt").value, legacy.prompt);
+  assert.equal($("#opt-seconds").value, "30");
+  assert.equal($("#opt-resolution").value, "720x1280");
+  assert.equal($("#opt-interpolate").value, "");
+  assert.equal($("#opt-steps").value, "");
+  assert.equal($("#advanced-box").open, true);
+  assert.equal($(".ref-role"), null);
+  assert.equal($("#ref-videos button"), null);
+  assert.equal($("#ref-audios button"), null);
+  assert.equal($("#notice").textContent, "已恢复提示词与已知规格（旧归档不含原始参考素材或步数，可按需补充）。");
+});
+
 test("background polling reports completion and failure and the toast opens the matching card", async (t) => {
   const timers = new Map();
   let timerId = 0;
@@ -1885,6 +2459,13 @@ test("fragment handoff resumes after site unlock, unbound R2 hides gallery picke
 
   // P2-9: r2Enabled=false 时隐藏图库选图按钮且不请求 /image/api/library。
   assert.equal($("#pick-gallery").hidden, true);
+  $('[data-slot-pick="front"]').click();
+  const profile = JSON.parse(window.localStorage.getItem(VISUAL_PROFILES_KEY))["林晚"];
+  assert.deepEqual(profile.variants[0].slots.front, { url: $("#refs img").src });
+  $("#refs .remove").click();
+  $('[data-slot-pick="face"]').click();
+  assert.equal($("#notice").textContent, "请先启用 R2 图库或添加公网参考图。");
+  assert.equal($("#gallery-picker").hidden, true);
   assert.equal(calls.some((call) => call.path === "/image/api/library"), false);
 
   // P2-8: totalsTruncated=true 时片库统计标注下界「至少」。

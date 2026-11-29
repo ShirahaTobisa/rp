@@ -529,17 +529,44 @@
         }
         return { character, user: userProfile, current: entryOf(history[messageIndex]), preceding };
     }
-    function readWorldInfo() {
+    function readWorldInfo(contextText = '') {
         const list = get('worldInfo');
         if (!Array.isArray(list)) return '';
         const clean = raw => String(raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-        const entries = [];
+        const context = contextText.toLowerCase();
+        const constant = [], matched = [], remaining = [];
         for (const item of list) {
             if (!item || item.enabled === false) continue;
             const content = clean(item.content), comment = clean(item.comment);
-            if (content) entries.push(((comment ? comment + '：' : '') + content).slice(0, 260));
+            if (!content) continue;
+            const entry = ((comment ? comment + '：' : '') + content).slice(0, 400);
+            if (item.constant === true) constant.push(entry);
+            else {
+                const keys = item.keys ?? item.key ?? item.keywords;
+                const keywords = (Array.isArray(keys) ? keys : typeof keys === 'string' ? keys.split(/[,，;\n]/) : [])
+                    .filter(key => typeof key === 'string').map(key => key.trim().toLowerCase()).filter(Boolean);
+                if (!context || !keywords.length) remaining.push(entry);
+                else if (keywords.some(key => context.includes(key))) matched.push(entry);
+            }
         }
-        return entries.join('\n').slice(0, 600);
+        return constant.concat(matched, remaining).join('\n').slice(0, 2000);
+    }
+    function readPresetList(useFallbackName = true) {
+        const list = get('presets');
+        if (!Array.isArray(list)) return null;
+        return list.flatMap((item, index) => {
+            if (!item || item.name === H3_PRESET_NAME) return [];
+            const content = String(item.content || '').replace(/h3video###[\s\S]*?###/gi, '').trim();
+            return content ? [{
+                key: String(item.id || item.name || index),
+                name: String(item.name || (useFallbackName ? '预设 ' + (index + 1) : '')),
+                enabled: item.enabled !== false, content
+            }] : [];
+        });
+    }
+    function readEnabledPresets() {
+        return readPresetList(false)?.filter(item => item.enabled)
+            .map(({ name, content }) => name ? '[' + name + '] ' + content : content).join('\n\n').slice(0, 6000) ?? null;
     }
     function readHistory(anchorIndex = null, limit = 30, beforeIndex = null) {
         const history = get('chatHistory');
@@ -633,7 +660,7 @@
         chatSettings: readLiveChatSettings,
         scene: readScene,
         history: readHistory,
-        worldInfo: readWorldInfo
+        worldInfo: readWorldInfo, presets: readEnabledPresets, presetList: readPresetList
     };
     const external = {
         version: 2, anchors: ANCHORS.version, flush, context, describeCard, installUi,
