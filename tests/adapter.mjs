@@ -11,6 +11,8 @@ await Promise.resolve();
 const saved = [];
 w.RPHubStorage = { setStoredValue: async (key, value) => saved.push([key, value]) };
 const isConversationBusy = w.isConversationBusy = w.Vue.ref(false);
+const chatHistory = w.chatHistory = w.Vue.ref([{ content: 'image###night, blue sky###' }]);
+const worldInfo = w.worldInfo = w.Vue.ref([]);
 const requests = [];
 let task;
 let failNext = true;
@@ -28,7 +30,7 @@ Vue.createApp({ setup() {
     const settings = Vue.ref({ stream: true, temperature: 0.8 });
     const currentCharacter = Vue.ref({ uuid: 'test', name: 'test' });
     const currentStoryBranch = Vue.ref({ id: 'main' });
-    const chatHistory = Vue.ref([{ content: 'image###night, blue sky###' }]);
+    const user = Vue.ref({ name: 'Visitor' });
     const chatContainer = Vue.ref(null);
     Vue.watch(chatContainer, () => {});
     Vue.watch(signal, () => { const _memorySettingsSaveTimer = setTimeout(() => RPHubStorage.setStoredValue('memory', signal.value), 60000); });
@@ -36,7 +38,7 @@ Vue.createApp({ setup() {
     Vue.watch(signal, () => { const debouncedSave = setTimeout(() => RPHubStorage.setStoredValue('settings', signal.value), 60000); });
     Vue.watch(signal, () => { const scheduleChatHistorySave = setTimeout(() => RPHubStorage.setStoredValue('chat', signal.value), 60000); });
     Vue.onMounted(async () => {});
-    return { settings, currentCharacter, currentStoryBranch, chatHistory, chatContainer, isConversationBusy };
+    return { settings, currentCharacter, currentStoryBranch, user, chatHistory, worldInfo, chatContainer, isConversationBusy };
 }, template: '<div ref="chatContainer"><div data-chat-index="0"><div class="generated-image-card" data-image-request="/api/rp-image?tag=night%2C%20blue%20sky&amp;steps=28"><img><span class="generated-image-progress-label"></span><button type="button" class="generated-image-reroll">重绘</button></div></div></div>' }).mount('#app');
 signal.value = 1;
 `);
@@ -85,5 +87,47 @@ assert.equal((await task.promise).status, 'done');
 await Promise.resolve();
 assert.equal(w.RPHubExternal.context(card).message.content, 'image###blue sky, night###', 'successful reroll retry commits shuffled tags to message');
 assert.equal(card.querySelector('.magic-image-retry-btn'), null);
+const h3 = w.RPHubExternal.h3Context;
+worldInfo.value = [
+    { comment: ' <b>Harbor</b> ', content: '<p>Fog</p>\n  rolls in.' },
+    { enabled: false, content: 'Hidden' },
+    { comment: 'Empty', content: '<br>' },
+    { content: 'The docks are quiet.' }
+];
+assert.equal(h3.worldInfo(), 'Harbor：Fog rolls in.\nThe docks are quiet.');
+worldInfo.value = ['a', 'b', 'c'].map(letter => ({ content: letter.repeat(300) }));
+assert.equal(h3.worldInfo(), 'a'.repeat(260) + '\n' + 'b'.repeat(260) + '\n' + 'c'.repeat(78));
+
+chatHistory.value = [
+    { content: 'Oldest' },
+    null,
+    { role: 'system', content: 'System instruction' },
+    { content: 'Arriving' },
+    { content: '  \n ' },
+    { role: 'user', content: 'Hello' },
+    { role: 'assistant', content: ' Welcome ' },
+    { isSelf: true, content: 'Thanks' },
+    { content: 'Next' },
+    { content: 'Latest' }
+];
+const latest = h3.history(null, 4);
+assert.deepEqual(Array.from(latest.messages, m => m.index), [6, 7, 8, 9]);
+assert.equal(latest.total, 7);
+assert.equal(latest.hasEarlier, true);
+assert.equal(latest.worldInfo, h3.worldInfo());
+assert.deepEqual(structuredClone(latest.messages.slice(0, 2)), [
+    { index: 6, role: 'assistant', isSelf: false, speaker: 'test', content: ' Welcome ' },
+    { index: 7, role: 'user', isSelf: true, speaker: 'Visitor', content: 'Thanks' }
+]);
+const anchored = h3.history(6, 4);
+assert.deepEqual(Array.from(anchored.messages, m => m.index), [3, 5, 6, 7]);
+assert.equal(anchored.messages[1].isSelf, true);
+assert.equal(anchored.hasEarlier, true);
+const older = h3.history(9, 3, 7);
+assert.deepEqual(Array.from(older.messages, m => m.index), [3, 5, 6]);
+assert.equal(older.hasEarlier, true);
+const earliest = h3.history(null, 3, 3);
+assert.deepEqual(Array.from(earliest.messages, m => m.index), [0]);
+assert.equal(earliest.hasEarlier, false);
 w.close();
-console.log('adapter: real Vue UMD initialization, watcher hooks, timer drain and exact retry passed');
+console.log('adapter: real Vue UMD initialization, watcher hooks, timer drain, exact retry and H3 context passed');

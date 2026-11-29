@@ -1592,7 +1592,7 @@ async function readH3Meta(bucket, id) {
     const obj = await bucket.get(h3Keys(id).meta);
     if (!obj) return null;
     try {
-        const meta = await readJson(obj, 32768);
+        const meta = await readJson(obj, 65536);
         return meta?.h3JobId === id ? meta : null;
     } catch {
         return null;
@@ -1640,7 +1640,7 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
         const meta = {
             h3JobId: id,
             preset: (job.preset || job.workflow_id || 'standard').slice(0, 256),
-            prompt: job.prompt.slice(0, 2000),
+            prompt: job.prompt.slice(0, 16000),
             characterName,
             width: job.width,
             height: job.height,

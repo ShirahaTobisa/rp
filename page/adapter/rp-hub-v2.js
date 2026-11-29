@@ -463,9 +463,9 @@
         const parts = [];
         for (const [label, raw] of fields) {
             const text = String(raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-            if (text) parts.push(label + '：' + text.slice(0, 260));
+            if (text) parts.push(label + '：' + text.slice(0, 500));
         }
-        return parts.join('\n').slice(0, 640);
+        return parts.join('\n').slice(0, 1400);
     }
     function readCharacterProfile() {
         const char = get('currentCharacter');
@@ -529,6 +529,52 @@
         }
         return { character, user: userProfile, current: entryOf(history[messageIndex]), preceding };
     }
+    function readWorldInfo() {
+        const list = get('worldInfo');
+        if (!Array.isArray(list)) return '';
+        const clean = raw => String(raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        const entries = [];
+        for (const item of list) {
+            if (!item || item.enabled === false) continue;
+            const content = clean(item.content), comment = clean(item.comment);
+            if (content) entries.push(((comment ? comment + '：' : '') + content).slice(0, 260));
+        }
+        return entries.join('\n').slice(0, 600);
+    }
+    function readHistory(anchorIndex = null, limit = 30, beforeIndex = null) {
+        const history = get('chatHistory');
+        const character = readCharacterProfile();
+        const userProfile = readUserProfile();
+        const worldInfo = readWorldInfo();
+        if (!Array.isArray(history) || !history.length) return { character, user: userProfile, worldInfo, messages: [], total: 0, hasEarlier: false };
+        const all = [];
+        for (let i = 0; i < history.length; i++) {
+            const item = history[i];
+            if (!item || item.role === 'system' || !String(item.content || '').trim()) continue;
+            const isSelf = Boolean(item.isSelf || item.role === 'user');
+            all.push({ index: i, role: isSelf ? 'user' : 'assistant', isSelf, speaker: isSelf ? (userProfile?.name || '用户') : (character?.name || '角色'), content: String(item.content || '') });
+        }
+        const cap = Math.max(1, Math.min(60, Number.isInteger(limit) ? limit : 30));
+        let slice, hasEarlier;
+        if (Number.isInteger(beforeIndex)) {
+            const older = all.filter(m => m.index < beforeIndex);
+            slice = older.slice(-cap);
+            hasEarlier = older.length > cap;
+        } else {
+            const pos = Number.isInteger(anchorIndex) ? all.findIndex(m => m.index === anchorIndex) : -1;
+            if (pos >= 0) {
+                const after = Math.min(all.length - 1 - pos, Math.floor(cap / 4));
+                const end = pos + after + 1;
+                const start = Math.max(0, end - cap);
+                slice = all.slice(start, end);
+                hasEarlier = start > 0;
+            } else {
+                slice = all.slice(-cap);
+                hasEarlier = all.length > cap;
+            }
+        }
+        return { character, user: userProfile, worldInfo, messages: slice, total: all.length, hasEarlier };
+    }
     const h3Preset = {
         name: H3_PRESET_NAME,
         get() {
@@ -585,7 +631,9 @@
         character: readCharacterProfile,
         user: readUserProfile,
         chatSettings: readLiveChatSettings,
-        scene: readScene
+        scene: readScene,
+        history: readHistory,
+        worldInfo: readWorldInfo
     };
     const external = {
         version: 2, anchors: ANCHORS.version, flush, context, describeCard, installUi,

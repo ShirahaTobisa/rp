@@ -81,6 +81,20 @@ function chatReply(content) {
   return Response.json({ choices: [{ message: { content } }] });
 }
 
+function directorUnit(summary, subject, tail, dialogue = "请等一下。") {
+  return [
+    "subject_definitions:", "<Subject 1>: " + subject,
+    "summary: " + summary,
+    "retention_analysis: Keep the coat and camera axis fixed.",
+    "detailed_description: PART RULE: Hold the doorway.",
+    "Speaker mapping: (S1) = <Subject 1>",
+    "[Shot 1] At 00:00.000: The camera tracks toward the doorway. (S1) <d>[Chinese]" + dialogue + "</d>",
+    "[Shot 4] At 00:11.000: " + tail,
+    "overall_soundscape: A low breeze brushes the glass.",
+    "non_diegetic_music: N/A"
+  ].join("\n");
+}
+
 const settleAddon = () => new Promise((resolve) => setImmediate(resolve));
 
 async function openAddon(t, {
@@ -350,9 +364,13 @@ test("faithful AI compiler cleans noise, includes character/speaker context, san
   const firstChat = calls.find((c) => c.url === chatEndpoint);
   const reqBody = JSON.parse(firstChat.init.body);
   assert.equal(reqBody.temperature, 0.3);
+  assert.equal(reqBody.stream, true);
   assert.equal(firstChat.init.redirect, "follow");
-  assert.match(reqBody.messages[0].content, /NSFW/);
-  assert.match(reqBody.messages[0].content, /严禁凭空新增/);
+  for (const rule of ["subject_definitions:", "<d>[Chinese]", "NSFW", "严禁凭空新增"]) {
+    assert.ok(reqBody.messages[0].content.includes(rule), rule);
+  }
+  assert.match(reqBody.messages[1].content, /<本次必须忠实拍摄的原文>\n\[角色\] 雨停了/);
+  assert.doesNotMatch(reqBody.messages[1].content, /私密推理|好感度/);
 
   // Enable independent custom storyboard API override -> hits custom URL/key/model instead of RP-Hub chat API.
   $("#custom-ai-enabled").checked = true;
@@ -367,6 +385,95 @@ test("faithful AI compiler cleans noise, includes character/speaker context, san
   assert.equal(customCall.url, "https://fast-custom.example/v1/chat/completions");
   assert.equal(new Headers(customCall.init.headers).get("Authorization"), "Bearer custom-sk-999");
   assert.equal(JSON.parse(customCall.init.body).model, "gemini-2.5-flash");
+});
+
+test("director compilation streams split UTF-8 deltas with live progress and accepts JSON responses", async (t) => {
+  let stream;
+  const sse = new Response(new ReadableStream({ start(controller) { stream = controller; } }), {
+    headers: { "Content-Type": "text/event-stream; charset=utf-8" }
+  });
+  const fallback = "JSON 回退分镜：暖灯照亮窗沿。";
+  const outputs = [sse, chatReply(fallback)];
+  const { $, calls } = await openAddon(t, {
+    setup(win) { win.TextDecoder = TextDecoder; },
+    fetchChat() { return outputs.shift(); }
+  });
+  const original = "她打开窗户，风从门外吹进来。";
+  $("#prompt").value = original;
+  $("#compile").click();
+  await settleAddon();
+
+  const first = "subject_definitions:\n<Subject 1>: A woman turns.\n<d>[Chinese]风来了";
+  const second = "。</d>";
+  const encoder = new TextEncoder();
+  const event = (content) => encoder.encode("data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + "\r\n\r\n");
+  const chunk = event(first);
+  const cut = chunk.findIndex((byte) => byte >= 0x80) + 1;
+  stream.enqueue(chunk.slice(0, cut));
+  await settleAddon();
+  stream.enqueue(chunk.slice(cut));
+  await settleAddon();
+  assert.equal($("#notice").textContent, "正在生成分镜… " + first.length + " 字");
+  assert.equal($("#prompt").value, original);
+  stream.enqueue(event(second));
+  stream.enqueue(encoder.encode("data: [DONE]\n\n"));
+  stream.close();
+  await settleAddon();
+  assert.equal($("#prompt").value, first + second);
+
+  $("#undo-compile").click();
+  assert.equal($("#prompt").value, original);
+  $("#compile").click();
+  await settleAddon();
+  assert.equal($("#prompt").value, fallback);
+  assert.deepEqual(calls.filter((call) => call.url === chatEndpoint).map(({ init }) => JSON.parse(init.body).stream), [true, true]);
+});
+
+test("protocol lint, timeline and all four local refinements preserve undo", async (t) => {
+  const subject = "A woman with a white coat.";
+  const opening = directorUnit("Arrival", subject, "She waits at the open door.");
+  const corrected = opening + "\n---------\n" + directorUnit("Departure", subject, "She steps outside.", "林晚，再见。");
+  const bad = directorUnit("Arrival", subject, "<镜头1> 林晚 turns. " + "NEVER NO ZERO ".repeat(4), "请".repeat(19)) +
+    "\n" + "The light shifts. ".repeat(740).trimEnd();
+  const { $, ui, window, calls } = await openAddon(t, {
+    externalMock: { h3Context: { character: () => ({ name: "林晚" }) } },
+    fetchChat() { return chatReply(corrected); }
+  });
+  $("#opt-total-duration").value = "30";
+  $("#opt-total-duration").dispatchEvent(new window.Event("change"));
+  $("#prompt").value = bad;
+  $("#prompt").dispatchEvent(new window.Event("input"));
+  const issues = (level) => Array.from(ui.querySelectorAll("#lint-bar ." + level), (badge) => badge.textContent);
+  const errors = ["超过 12000 字上限", "30s 需要以 --------- 分隔两个完整半段"];
+  const warnings = ["有非协议尖括号标签", "画面描述含专有名词 林晚", "单条台词超过 18 个汉字", "全大写否定词过多"];
+  assert.deepEqual(issues("error").slice(1), errors);
+  assert.deepEqual(issues("warn"), warnings);
+  assert.equal($("#timeline-preview").hidden, false);
+  assert.match($("#timeline-content").textContent, /<Subject 1>.*A woman with a white coat/);
+  assert.match($("#timeline-content").textContent, /\[Shot 1\] At 00:00\.000/);
+  assert.ok($("#timeline-content").textContent.includes("(S1)「" + "请".repeat(19) + "」"));
+
+  $("#refine-input").value = "只把第一镜改为侧面近景";
+  for (const [button, instruction] of [
+    ["#refine-autofix", "仅修复这些体检项：\n" + [...errors, ...warnings].join("\n")],
+    ["#refine-trim", "压缩重复描述"],
+    ["#refine-dialogue", "仅润色已有中文台词"],
+    ["#refine-apply", $("#refine-input").value]
+  ]) {
+    $(button).click();
+    await settleAddon();
+    const { messages } = JSON.parse(calls.filter((call) => call.url === chatEndpoint).at(-1).init.body);
+    assert.match(messages[0].content, /Apply the requested local edit in place.*Preserve the Part and SUB-PART labels/);
+    const [requested, current] = messages[1].content.split("\n\n", 2);
+    assert.ok(requested.startsWith(instruction), button);
+    assert.equal(current, bad);
+    assert.equal($("#prompt").value, corrected);
+    assert.equal(issues("warn").some((issue) => issue.includes("林晚")), false);
+    assert.equal($("#undo-compile").hidden, false);
+    $("#undo-compile").click();
+    assert.equal($("#prompt").value, bad);
+  }
+  assert.equal(calls.filter((call) => call.url === chatEndpoint).length, 4);
 });
 
 test("Worker enforces RP_SYNC_PASSWORD, verifies custom baseUrl+cardCode live, blocks SSRF, caches presets, and paginates/filters R2 library", async (t) => {
@@ -872,7 +979,7 @@ test("library background poll preserves deep pages, filter switches abort stale 
   assert.equal($("#load-more").hidden, false);
 });
 
-test("re-compile avoids prompt contamination, includePrev avoids duplication, nested panels strip cleanly, and preset switch blocks excess refVideos", async (t) => {
+test("re-compile keeps the source clean, previous dialogue is unique, and preset switch blocks excess refVideos", async (t) => {
   const noVidPreset = { ...portrait, name: "no_vid", label: "无参考视频", maxRefVideos: 0, maxRefAudios: 0 };
   const externalMock = {
     version: 2,
@@ -892,7 +999,8 @@ test("re-compile avoids prompt contamination, includePrev avoids duplication, ne
       })
     }
   };
-  const html = '<div data-chat-index="1">' + message('<div class="markdown-body">她低声说：“别走。”</div>') + "</div>";
+  const html = message('<div class="markdown-body">我转身握住门把手。</div>').replace("msg-bubble-glass", "msg-bubble-glass msg-bubble--self") +
+    '<div data-chat-index="1">' + message('<div class="markdown-body">她低声说：“别走。”</div>') + "</div>";
   const chatBodies = [];
   const { $, window } = await openAddon(t, {
     html,
@@ -915,19 +1023,26 @@ test("re-compile avoids prompt contamination, includePrev avoids duplication, ne
   await settleAddon();
   await settleAddon();
 
-  window.document.querySelector("[data-rph-h3-btn='msg']").click();
+  window.document.querySelector("[data-chat-index='1'] [data-rph-h3-btn='msg']").click();
   await settleAddon();
   assert.doesNotMatch($("#prompt").value, /999|隐藏状态/);
-  $("#include-prev").checked = true;
+  $("#toggle-dialogue-picker").click();
+  $("#dlg-add-prev").click();
   $("#compile").click();
   await settleAddon();
-  assert.equal(chatBodies[0].messages[1].content.split("我转身握住门把手。").length - 1, 1);
+  assert.equal(chatBodies[0].stream, true);
+  assert.match(chatBodies[0].messages[0].content, /subject_definitions:/);
+  assert.match(chatBodies[0].messages[1].content, /<本次必须忠实拍摄的原文>\n\[阿明\] 我转身握住门把手。\n\n\[林晚\]/);
+  assert.doesNotMatch(chatBodies[0].messages[1].content, /<前情状态|999|隐藏状态/);
 
-  // Switch to silent mode and re-compile: previous AI output must NOT leak into second request!
+  // Clearing the selection uses the legacy scene context again on re-compile.
+  $("#dlg-clear").click();
   $("#opt-dialogue").value = "silent";
   $("#compile").click();
   await settleAddon();
-  assert.equal(chatBodies[1].messages[1].content.includes("第一版带对白的分镜"), false);
+  assert.match(chatBodies[1].messages[0].content, /Silent mode:/);
+  assert.match(chatBodies[1].messages[1].content, /<前情状态[^\n]+\n\[阿明\] 我转身握住门把手。\n\n<本次必须忠实拍摄的原文>\n\[林晚\]/);
+  assert.doesNotMatch(chatBodies[1].messages[1].content, /第一版带对白的分镜|999|隐藏状态/);
 
   // Attach ref video on portrait (maxRefVideos: 2), then switch to noVidPreset (maxRefVideos: 0).
   const vidInput = $("#ref-video-input");
@@ -943,6 +1058,226 @@ test("re-compile avoids prompt contamination, includePrev avoids duplication, ne
   $("#ref-videos button").click();
   assert.equal($("#prompt").value.includes("@视频1"), false);
   assert.equal($("#generate").disabled, false);
+});
+
+test("multi-dialogue picker pages by index and compiles only selected dialogue in chronological order", async (t) => {
+  const character = { id: "c1", name: "林晚", appearance: "黑长发和白风衣" };
+  const user = { name: "阿明", description: "旅伴" };
+  const worldInfo = "灯塔每夜十二点熄灯。";
+  const turns = Array.from({ length: 37 }, (_, index) => ({
+    index, isSelf: index % 2 === 1, speaker: index % 2 ? user.name : character.name, content: "剧情「" + index + "」"
+  }));
+  turns[10].content = "长".repeat(10_500);
+  turns[36].content = '<div class="status-panel"><div>隐藏状态</div></div><think>私密推理</think>' + turns[36].content;
+  const historyCalls = [];
+  const externalMock = { h3Context: {
+    history(anchor, limit, before) {
+      historyCalls.push([anchor, limit, before]);
+      const end = before ?? turns.length;
+      return { character, user, worldInfo, messages: turns.slice(Math.max(0, end - limit), end), hasEarlier: end > limit };
+    }
+  } };
+  const html = [
+    [34, '<div class="generated-image-card"><img src="/extra.png"></div>'],
+    [35, '<div class="has-user-images"><img src="/previous.png"><img src="/current.png"></div>'],
+    [36, '<div class="generated-image-card"><img src="/current.png"></div>']
+  ].map(([index, images]) => '<div data-chat-index="' + index + '">' +
+    message('<div class="markdown-body">DOM 占位</div>' + (index === 36 ? images : "")) + (index === 36 ? "" : images) + "</div>").join("");
+  const { $, ui, window, calls, clickMessage } = await openAddon(t, {
+    html, externalMock, initialTab: null,
+    fetchChat() { return chatReply("导演完成分镜。"); },
+    setup(win) {
+      const fetch = win.fetch;
+      win.fetch = (url, init) => url === api + "/presets" ? Response.json({ presets: [{ ...portrait, maxImages: 2 }] }) : fetch(url, init);
+    }
+  });
+  const indexes = (checked = false) => Array.from(ui.querySelectorAll("#dlg-list input" + (checked ? ":checked" : "")),
+    (input) => Number(input.dataset.dlgIndex));
+  const compile = async () => {
+    $("#compile").click();
+    await settleAddon();
+    const { messages } = JSON.parse(calls.filter((call) => call.url === chatEndpoint).at(-1).init.body);
+    const input = messages[1].content;
+    const source = input.split("\n<本次必须忠实拍摄的原文>\n")[1]?.split("\n\n<")[0];
+    return { input, source };
+  };
+
+  clickMessage('[data-chat-index="36"] .message-action-bar');
+  await settleAddon();
+  assert.deepEqual(historyCalls, [[36, 30, null]]);
+  assert.deepEqual(indexes(true), [36]);
+  assert.equal($("#prompt").value, "剧情「36」");
+  assert.equal($("#dialogue-panel").hidden, true);
+  assert.match($("#dialogue-summary").textContent, /已选 1 条对话（#36/);
+  assert.equal($("#dlg-images-bar").hidden, true);
+  assert.equal($("#toggle-dialogue-picker").getAttribute("aria-expanded"), "false");
+  $("#toggle-dialogue-picker").click();
+  assert.equal($("#dialogue-panel").hidden, false);
+  assert.equal($("#toggle-dialogue-picker").getAttribute("aria-expanded"), "true");
+  assert.equal($("#toggle-dialogue-picker").textContent, "收起");
+  assert.match($('[data-dlg-index="35"]').parentElement.textContent, /#35我含图剧情「35」/);
+  $("#dlg-add-prev").click();
+  assert.deepEqual(indexes(true), [35, 36]);
+  assert.match($("#dialogue-summary").textContent, /已选 2 条对话（#35–#36 · 12 字）/);
+  assert.equal($("#dlg-add-images").textContent, "+ 加入选中对话插图 (1)");
+  const first = await compile();
+  assert.equal(first.source, "[阿明] 剧情「35」\n\n[林晚] 剧情「36」");
+  assert.match(first.input, /<前情状态[^\n]+\n\[阿明\] 剧情「33」\n\[林晚\] 剧情「34」\n\n<本次必须/);
+  assert.equal(first.input.split("剧情「35」").length - 1, 1);
+  assert.match(first.input, /主要角色：林晚\n黑长发和白风衣/);
+  assert.match(first.input, /<世界观与设定摘要>\n灯塔每夜十二点熄灯。/);
+  assert.doesNotMatch(first.input, /DOM 占位|隐藏状态|私密推理/);
+
+  $("#dlg-last-4").click();
+  assert.deepEqual(indexes(true), [33, 34, 35, 36]);
+  assert.equal($("#dlg-images-bar").hidden, false);
+  assert.equal($("#dlg-add-images").textContent, "+ 加入选中对话插图 (2)");
+  $("#dlg-add-images").click();
+  assert.deepEqual(Array.from(ui.querySelectorAll("#refs img"), (img) => img.src), [origin + "/current.png", origin + "/extra.png"]);
+  assert.equal($("#dlg-add-images").disabled, true);
+
+  assert.equal(indexes()[0], 7);
+  $("#dlg-load-more").click();
+  assert.deepEqual(historyCalls.at(-1), [null, 30, 7]);
+  assert.deepEqual(indexes(), turns.map(({ index }) => index));
+  assert.deepEqual(indexes(true), [33, 34, 35, 36]);
+  assert.equal($("#dlg-load-more").hidden, true);
+  assert.equal($("#ctx-include-char").checked, true);
+  assert.equal($("#ctx-include-world").checked, true);
+  $("#opt-fidelity").value = "expand";
+  assert.match((await compile()).input, /<世界观与设定摘要>/);
+  $("#ctx-include-char").click();
+  $("#ctx-include-world").click();
+  const prefs = JSON.parse(window.localStorage.getItem("rph-h3-compile-prefs-v2"));
+  assert.deepEqual([prefs.includeChar, prefs.includeWorld], [false, false]);
+  const withoutContext = await compile();
+  assert.match(withoutContext.input, /主要角色：林晚/);
+  assert.doesNotMatch(withoutContext.input, /黑长发和白风衣|<世界观与设定摘要>|灯塔每夜/);
+  assert.equal(withoutContext.source, turns.slice(-4).map(({ index, speaker }) => `[${speaker}] 剧情「${index}」`).join("\n\n"));
+
+  $("#dlg-last-6").click();
+  assert.deepEqual(indexes(true), [31, 32, 33, 34, 35, 36]);
+  $("#dlg-only-cur").click();
+  assert.deepEqual(indexes(true), [36]);
+  $("#dlg-clear").click();
+  assert.match($("#dialogue-summary").textContent, /未选对话/);
+  $("#dlg-add-prev").click();
+  assert.deepEqual(indexes(true), [35]);
+  $("#dlg-clear").click();
+  $('[data-dlg-index="10"]').click();
+  const long = (await compile()).source;
+  assert.equal(long.length, 10_000);
+  assert.match(long, /^\[林晚\] 长+$/);
+});
+
+test("sidebar loads recent dialogue and the Subject Bible restores and gates improvisation context", async (t) => {
+  const character = { id: "director-c1", name: "林晚", appearance: "黑长发，白衬衫，声音低沉。" };
+  const worldInfo = "当地夜间不能点灯。";
+  const historyCalls = [];
+  const externalMock = { h3Context: {
+    history(...args) {
+      historyCalls.push(args);
+      return { character, user: { name: "阿明" }, worldInfo, messages: [{ index: 12, speaker: character.name, content: "她站在门边。" }], hasEarlier: false };
+    }
+  } };
+  const bibleKey = "rph-h3-subject-bible-v1";
+  const bible = "An adult woman with straight black hair, a white cotton shirt and a low, breathy voice.";
+  const { $, window, calls } = await openAddon(t, {
+    externalMock, initialTab: null,
+    fetchChat(_url, { body }) { return chatReply(JSON.parse(body).messages[0].content.startsWith("Distill") ? bible : "她在门边找到了来信。"); }
+  });
+  window.RPH_H3_OPEN("compose");
+  await settleAddon();
+  assert.deepEqual(historyCalls, [[null, 30, null]]);
+  assert.match($("#dialogue-summary").textContent, /未选对话/);
+  assert.equal($('[data-dlg-index="12"]').checked, false);
+  assert.equal($("#prompt").value, "");
+  $("#compile").click();
+  assert.match($("#notice").textContent, /请先选取对话/);
+
+  $("#bible-box").open = true;
+  $("#bible-extract").click();
+  await settleAddon();
+  const extraction = JSON.parse(calls.find((call) => call.url === chatEndpoint).init.body).messages;
+  assert.match(extraction[0].content, /objective English visual profile/);
+  assert.equal(extraction[1].content, character.appearance);
+  assert.equal($("#bible-text").value, bible);
+  const saved = window.localStorage.getItem(bibleKey);
+  assert.deepEqual(JSON.parse(saved), { [character.id]: bible });
+
+  const reopened = await openAddon(t, {
+    externalMock,
+    setup(win) { win.localStorage.setItem(bibleKey, saved); },
+    fetchChat() { return chatReply("她在门边找到了来信。"); }
+  });
+  const again = reopened.$;
+  assert.equal(again("#bible-text").value, bible);
+  assert.match(again("#bible-box summary").textContent, /已锁定/);
+  assert.equal(again("#prompt").value, "");
+  again("#opt-fidelity").value = "improvise";
+  again("#compile").click();
+  await settleAddon();
+  let body = JSON.parse(reopened.calls.filter((call) => call.url === chatEndpoint).at(-1).init.body);
+  assert.equal(body.temperature, 0.7);
+  assert.match(body.messages[0].content, /Setting extrapolation/);
+  assert.ok(body.messages[1].content.includes("<锁定角色视觉档案（Subject Bible）>\n" + bible));
+  assert.ok(body.messages[1].content.includes("<世界观与设定摘要>\n" + worldInfo));
+  assert.doesNotMatch(body.messages[1].content, /<本次必须忠实拍摄的原文>/);
+
+  again("#toggle-dialogue-picker").click();
+  again("#ctx-include-char").click();
+  again("#compile").click();
+  await settleAddon();
+  body = JSON.parse(reopened.calls.filter((call) => call.url === chatEndpoint).at(-1).init.body);
+  assert.doesNotMatch(body.messages[1].content, /<锁定角色视觉档案|straight black hair|黑长发|她在门边找到了来信/);
+  assert.match(body.messages[1].content, /<世界观与设定摘要>/);
+});
+
+test("highlighted text stays locked while browsing and releases when choosing a turn or restoring the whole message", async (t) => {
+  const excerpt = "她伸手推开了门";
+  const whole = excerpt + "，房间里传来轻轻的脚步声。";
+  const html = message('<div class="markdown-body">夜色降下来。</div>') +
+    message('<div class="markdown-body">' + whole + '</div>');
+  const { $, window, calls } = await openAddon(t, {
+    html, initialTab: null,
+    setup(win) { win.Range.prototype.getBoundingClientRect = () => ({ width: 150, height: 16, left: 40, top: 90, bottom: 106 }); },
+    fetchChat() { return chatReply("分镜已就绪。"); }
+  });
+  const pickExcerpt = async () => {
+    const node = window.document.querySelectorAll(".markdown-body")[1].firstChild;
+    const range = window.document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, excerpt.length);
+    window.getSelection().addRange(range);
+    window.document.dispatchEvent(new window.Event("mouseup"));
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    const pill = window.document.querySelector(".magic-h3-selection-pill");
+    assert.equal(pill.hidden, false);
+    pill.click();
+    await settleAddon();
+  };
+  await pickExcerpt();
+  $("#toggle-dialogue-picker").click();
+  assert.equal($("#dialogue-panel").hidden, false);
+  assert.match($("#dialogue-summary").textContent, /已锁定划选片段/);
+  $("#compile").click();
+  await settleAddon();
+  const input = () => JSON.parse(calls.filter((call) => call.url === chatEndpoint).at(-1).init.body).messages[1].content;
+  assert.ok(input().includes("<本次必须忠实拍摄的原文>\n" + excerpt + "\n\n<"));
+  assert.ok(!input().includes(whole));
+  $('[data-dlg-index="0"]').click();
+  assert.equal($("#clear-excerpt").hidden, true);
+  $("#compile").click();
+  await settleAddon();
+  assert.match(input(), /<本次必须忠实拍摄的原文>\n\[角色\] 夜色降下来。/);
+  assert.ok(!input().includes(excerpt));
+
+  $(".close").click();
+  await pickExcerpt();
+  $("#clear-excerpt").click();
+  assert.equal($("#dialogue-panel").hidden, false);
+  assert.equal($('[data-dlg-index="1"]').checked, true);
+  assert.equal($("#prompt").value, whole);
 });
 
 test("Worker /config rejects non-H3 200 JSON and DELETE cleans R2 archive even if upstream card expired (401)", async (t) => {
@@ -1232,6 +1567,133 @@ test("completed cards support tail and current frame capture and conditionally o
   assert.deepEqual({ preset: jobs[0].preset, video: jobs[0].video, prompt: jobs[0].prompt, characterName: jobs[0].characterName },
     { preset: up.name, video: "video-ref", prompt: archived.prompt, characterName: archived.characterName });
   assert.match($('[data-job-id="43"]').textContent, /排队中/);
+});
+
+test("60s relay uses an editable beat sheet, restores the split draft and continues from the completed tail frame", async (t) => {
+  const draftKey = "rph-h3-script-drafts-v1";
+  const prefsKey = "rph-h3-compile-prefs-v2";
+  const character = { id: "relay-c1", name: "林晚" };
+  const externalMock = { h3Context: { history: () => ({ character, messages: [], hasEarlier: false }) } };
+  const front = directorUnit("PART 1 of 2 — SUB-PART 1 of 2", "A woman in a white coat.", "She reaches for the latch.");
+  const rear = directorUnit("PART 1 of 2 — SUB-PART 2 of 2", "A woman in a rain-darkened white coat.", "She holds a brass key at shoulder height.");
+  const part1 = front + "\n---------\n" + rear;
+  const part2 = directorUnit("PART 2 of 2 — SUB-PART 1 of 2", "A woman with a brass key.", "The lock opens.") +
+    "\n---------\n" + directorUnit("PART 2 of 2 — SUB-PART 2 of 2", "A woman with an empty hand.", "She enters the house.");
+  const beats = "第 1 部：走进雨里，找到钥匙。\n第 2 部：开锁，回到屋里。";
+  const replies = [beats, part1, part2];
+  const { $, ui, window, calls } = await openAddon(t, { externalMock, fetchChat() { return chatReply(replies.shift()); } });
+  $("#prompt").value = "她在雨里找到钥匙，打开家门。";
+  $("#preset").value = landscape.name;
+  $("#preset").dispatchEvent(new window.Event("change"));
+  $("#opt-total-duration").value = "60";
+  $("#opt-total-duration").dispatchEvent(new window.Event("change"));
+  assert.equal($("#beat-sheet-box").hidden, false);
+  $("#gen-beats").click();
+  await settleAddon();
+  assert.equal($("#beat-sheet").value, beats);
+  const editedBeats = beats + "\n钥匙先在门边挂钩露出。";
+  $("#beat-sheet").value = editedBeats;
+  $("#beat-sheet").dispatchEvent(new window.Event("change"));
+  $("#compile").click();
+  await settleAddon();
+  const [outline, first, second] = calls.filter((call) => call.url === chatEndpoint).map(({ init }) => JSON.parse(init.body).messages);
+  assert.match(outline[0].content, /中文分部大纲，共 2 部分/);
+  assert.match(first[0].content, /30s Part:.*--------- separator/);
+  assert.match(first[1].content, /Write only PART 1 of 2 \(0–30s total time\)/);
+  assert.match(second[1].content, /Write only PART 2 of 2 \(30–60s total time\)/);
+  for (const messages of [first, second]) assert.ok(messages[1].content.includes("<中文分部大纲>\n" + editedBeats));
+  const continuity = second[1].content.split("<上一段结尾衔接锚点")[1];
+  assert.match(continuity, /subject_definitions:\n<Subject 1>: A woman in a rain-darkened white coat/);
+  assert.match(continuity, /\[Shot 4\] At 00:11\.000: She holds a brass key at shoulder height/);
+  assert.equal(ui.querySelectorAll(".part-card").length, 2);
+  const partAction = (label) => [...ui.querySelectorAll(".part-card:first-child button")].find((button) => button.textContent === label);
+  partAction("载入后半 15–30s").click();
+  assert.equal($("#prompt").value, rear);
+  partAction("载入整段 30s").click();
+  assert.equal($("#prompt").value, part1);
+  assert.equal($("#opt-seconds").value, "30");
+  partAction("载入前半 0–15s").click();
+  assert.equal($("#prompt").value, front);
+  assert.equal($("#opt-seconds").value, "15");
+  const draft = window.localStorage.getItem(draftKey);
+  const saved = JSON.parse(draft)[character.id];
+  assert.deepEqual(saved.parts, [{ text: part1 }, { text: part2 }]);
+  assert.deepEqual([saved.totalDuration, saved.beatSheet, saved.activePart, saved.activeSubPart], [60, editedBeats, 0, 0]);
+
+  const jobs = [];
+  const frames = [];
+  let poll;
+  const reopened = await openAddon(t, { externalMock, r2Enabled: false, setup(win) {
+    win.localStorage.setItem(draftKey, draft);
+    win.localStorage.setItem(prefsKey, window.localStorage.getItem(prefsKey));
+    Object.defineProperty(win.document, "hidden", { value: false });
+    const timer = win.setTimeout.bind(win);
+    win.setTimeout = (fn, delay) => delay === 2500 ? (poll = fn, -1) : timer(fn, delay);
+    const fetch = win.fetch;
+    win.fetch = (url, init) => {
+      if (url === api + "/jobs") {
+        jobs.push(JSON.parse(init.body));
+        return Response.json({ job: { id, status: "pending" } });
+      }
+      if (url === api + "/jobs/" + id) return Response.json({ job: { id, status: "done", has_video: true } });
+      return fetch(url, init);
+    };
+    win.HTMLMediaElement.prototype.pause = () => {};
+    win.HTMLCanvasElement.prototype.getContext = () => ({ drawImage(video) { frames.push(video.currentTime); } });
+    win.HTMLCanvasElement.prototype.toBlob = (callback) => callback(new win.Blob([bytes], { type: "image/jpeg" }));
+    win.URL.createObjectURL = () => "blob:" + origin + "/tail-frame";
+  } });
+  const again = reopened.$;
+  assert.equal(again("#beat-sheet").value, editedBeats);
+  assert.equal(again("#opt-total-duration").value, "60");
+  assert.equal(again("#prompt").value, front);
+  again("#preset").value = landscape.name;
+  again("#preset").dispatchEvent(new reopened.window.Event("change"));
+  again("#generate").click();
+  await settleAddon();
+  assert.equal(jobs.length, 1);
+  assert.deepEqual([jobs[0].prompt, jobs[0].seconds, jobs[0].characterName], [front, 15, character.name]);
+  assert.equal(again('[data-action="next-part"]'), null);
+  await poll();
+  assert.equal(again("#library").hidden, false);
+  const next = again('[data-action="next-part"]');
+  assert.equal(next.textContent, "尾帧接拍下一段");
+  const video = again("#jobs video");
+  Object.defineProperties(video, {
+    videoWidth: { value: 1184 }, videoHeight: { value: 672 }, duration: { value: 15 }, readyState: { value: 2 }
+  });
+  video.currentTime = 3;
+  next.click();
+  assert.equal(video.currentTime, 14.85);
+  video.dispatchEvent(new reopened.window.Event("seeked"));
+  await settleAddon();
+  assert.deepEqual(frames, [14.85]);
+  assert.equal(again("#compose").hidden, false);
+  assert.equal(again("#refs img").src, "blob:" + origin + "/tail-frame");
+  assert.equal(again("#prompt").value, rear.replace("<Subject 1>:", "<Subject 1> (@图片1):"));
+  assert.equal(again("#opt-seconds").value, "15");
+  assert.match(again("#notice").textContent, /@图片1 载入 Part 1 后半 15–30s/);
+});
+
+test("library cards fold and expand a full director prompt", async (t) => {
+  const prompt = directorUnit("A quiet arrival", "A woman in a white coat.", "She waits at the open door.");
+  const { $ } = await openAddon(t, { initialTab: "library", setup(win) {
+    const fetch = win.fetch;
+    win.fetch = (url, init) => new URL(url, origin).pathname === api + "/library"
+      ? Response.json({ items: [{ h3JobId: id, prompt, preset: portrait.name }] })
+      : fetch(url, init);
+  } });
+  const preview = $(".job-prompt");
+  const toggle = $(".job-prompt-toggle");
+  assert.equal(preview.textContent, prompt);
+  assert.equal(preview.classList.contains("is-expanded"), false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  toggle.click();
+  assert.equal(preview.classList.contains("is-expanded"), true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.textContent, "收起");
+  toggle.click();
+  assert.equal(preview.classList.contains("is-expanded"), false);
 });
 
 test("advanced overrides are sent only when explicitly selected", async (t) => {

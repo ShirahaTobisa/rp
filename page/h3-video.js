@@ -319,6 +319,24 @@
       font-size: 12.5px; color: var(--text-2); font-weight: 550; cursor: pointer;
     }
     .check-row input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+    #dialogue-bar { justify-content: space-between; }
+    #dialogue-summary { flex: 1; }
+    #dialogue-panel { display: grid; align-content: start; gap: 6px; }
+    #dlg-list {
+      display: grid; align-content: start; grid-auto-rows: max-content; gap: 6px;
+      max-height: 240px; overflow: auto;
+    }
+    .dlg-item {
+      display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 3px 6px;
+      min-height: 44px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 8px;
+      font-size: 12px; cursor: pointer;
+    }
+    .dlg-item input { margin: 0; accent-color: var(--accent); }
+    .dlg-item .state { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dlg-preview {
+      grid-column: 2 / -1; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden; overflow-wrap: anywhere;
+    }
     details.fold {
       border: 1px solid var(--line);
       border-radius: 11px;
@@ -334,6 +352,11 @@
     details.fold > summary::after { content: "▸"; color: var(--muted); font-size: 12px; transition: transform .15s ease; }
     details.fold[open] > summary::after { transform: rotate(90deg); }
     .fold-body { margin-top: 9px; display: grid; gap: 8px; min-width: 0; }
+    #refine-input { flex: 1 1 190px; min-height: 32px; font-size: 12.5px; }
+    #timeline-preview .hint { white-space: pre-wrap; }
+    #parts-list { display: grid; gap: 6px; }
+    .part-card { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+    .part-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .refs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
     .refs:empty { display: none; }
     .ref {
@@ -440,15 +463,17 @@
       background: var(--accent-soft); color: var(--accent);
     }
     .state.ok { background: var(--success-soft); color: var(--success); }
+    .state.warn { background: rgb(183 118 27 / .14); color: #8c540b; }
+    :host([data-theme="dark"]) .state.warn { color: #f0b85e; }
     .state.error { background: var(--error-soft); color: var(--error); }
-    .job-prompt { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .job-prompt {
+      color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; white-space: pre-wrap;
+      display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .job-prompt.is-expanded { display: block; -webkit-line-clamp: unset; }
+    .job-prompt-toggle { justify-self: start; }
     .error-text { color: var(--error); font-size: 12.5px; overflow-wrap: anywhere; }
     video { display: block; width: 100%; min-height: 90px; max-height: 52vh; background: #0b0d12; border-radius: 10px; }
-    .excerpt-banner {
-      padding: 8px 10px; border-radius: 10px; background: var(--accent-soft);
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      font-size: 12px; color: var(--accent); font-weight: 600;
-    }
     @media (max-width: 639px) {
       input:not([type=file]):not([type=checkbox]), select, textarea { min-height: 44px; font-size: 16px; }
       .ai-grid select { min-height: 40px; font-size: 14px; }
@@ -547,11 +572,6 @@
               </div>
             </div>
 
-            <div class="excerpt-banner" id="excerpt-banner" hidden>
-              <span id="excerpt-label">已锁定划选剧情片段</span>
-              <button class="btn sm" id="clear-excerpt" type="button">恢复整条</button>
-            </div>
-
             <form id="job-form">
               <div class="field">
                 <label for="preset">视频预设</label>
@@ -565,6 +585,18 @@
                   <span class="hint" id="prompt-count"></span>
                 </div>
                 <textarea id="prompt" rows="5" placeholder="描述画面、动作、运镜与声音，或点下方「AI 生成分镜」忠实转译当前剧情"></textarea>
+                <div class="row" id="lint-bar" hidden></div>
+                <details class="fold" id="timeline-preview" hidden>
+                  <summary>镜头时间轴</summary>
+                  <div class="fold-body" id="timeline-content"></div>
+                </details>
+                <div class="row" id="refine-bar" hidden>
+                  <button class="btn sm soft" id="refine-autofix" type="button" hidden>按体检项自动修复</button>
+                  <button class="btn sm" id="refine-trim" type="button">压缩字数</button>
+                  <button class="btn sm" id="refine-dialogue" type="button">润色台词</button>
+                  <input id="refine-input" type="text" aria-label="局部微调指令" placeholder="局部微调指令，如：把 Shot 3 改近景特写、雨下大一点">
+                  <button class="btn sm" id="refine-apply" type="button">微调</button>
+                </div>
                 <div class="row" id="mentions" hidden></div>
               </div>
 
@@ -581,7 +613,8 @@
                   <label>还原策略
                     <select id="opt-fidelity">
                       <option value="strict">严格还原</option>
-                      <option value="cinematic">电影润色</option>
+                      <option value="expand">电影扩写</option>
+                      <option value="improvise">设定推演</option>
                     </select>
                   </label>
                   <label>镜头视角
@@ -605,12 +638,61 @@
                       <option value="intimate">氛围特写</option>
                     </select>
                   </label>
+                  <label>目标总时长
+                    <select id="opt-total-duration">
+                      <option value="preset">跟随预设</option>
+                      <option value="30">30 秒 · 1 部分</option>
+                      <option value="60">60 秒 · 2 部分</option>
+                      <option value="90">90 秒 · 3 部分</option>
+                      <option value="120">120 秒 · 4 部分</option>
+                    </select>
+                  </label>
                 </div>
                 <input id="focus-note" type="text" placeholder="聚焦哪一幕（可选，如：只拍她推门回头说最后一句话）" style="min-height:36px;font-size:13px;">
-                <label class="check-row" id="include-prev-wrap" hidden>
-                  <input id="include-prev" type="checkbox">
-                  <span>含上一条我的发言（合拍双人互动）</span>
-                </label>
+                <div class="row" id="dialogue-bar">
+                  <span class="hint" id="dialogue-summary"></span>
+                  <button class="btn sm" id="clear-excerpt" type="button" hidden>恢复整条</button>
+                  <button class="btn sm" id="toggle-dialogue-picker" type="button" aria-controls="dialogue-panel" aria-expanded="false">选对话</button>
+                </div>
+                <div id="dialogue-panel" hidden>
+                  <div class="row">
+                    <button class="btn sm" id="dlg-only-cur" type="button">仅当前</button>
+                    <button class="btn sm" id="dlg-add-prev" type="button">+ 前 1 条</button>
+                    <button class="btn sm" id="dlg-last-4" type="button">最近 4 条</button>
+                    <button class="btn sm" id="dlg-last-6" type="button">最近 6 条</button>
+                    <button class="btn sm" id="dlg-clear" type="button">清空</button>
+                    <button class="btn sm" id="dlg-load-more" type="button" hidden>加载更早</button>
+                  </div>
+                  <div class="row">
+                    <label class="check-row"><input id="ctx-include-char" type="checkbox" checked><span>带入角色外貌设定</span></label>
+                    <label class="check-row"><input id="ctx-include-world" type="checkbox" checked><span>带入世界书</span></label>
+                  </div>
+                  <div id="dlg-list"></div>
+                  <div class="row" id="dlg-images-bar" hidden>
+                    <button class="btn sm" id="dlg-add-images" type="button"></button>
+                  </div>
+                </div>
+                <details class="fold" id="bible-box">
+                  <summary>角色视觉档案（可选，跨视频锁脸锁衣）</summary>
+                  <div class="fold-body">
+                    <textarea id="bible-text" rows="3" aria-label="角色视觉档案" placeholder="英文视觉外貌、身高体格、默认服装与声线锚点，保存后跨视频自动复用"></textarea>
+                    <div class="row">
+                      <button class="btn sm" id="bible-extract" type="button">从角色卡提炼</button>
+                      <button class="btn sm" id="bible-clear" type="button">清空</button>
+                    </div>
+                  </div>
+                </details>
+                <div class="field" id="beat-sheet-box" hidden>
+                  <div class="row"><button class="btn sm soft" id="gen-beats" type="button">✨ 先出中文分部大纲</button></div>
+                  <textarea id="beat-sheet" rows="4" aria-label="中文分部大纲" placeholder="可选：先生成中文分部大纲核对节奏与伏笔，再按大纲逐部展开英文导演协议"></textarea>
+                </div>
+                <div class="field" id="parts-box" hidden>
+                  <div class="field-head">
+                    <span class="field-label" id="parts-title"></span>
+                    <button class="btn sm danger" id="parts-clear" type="button">清空剧本</button>
+                  </div>
+                  <div id="parts-list"></div>
+                </div>
                 <details class="fold" id="custom-ai-box">
                   <summary id="custom-ai-summary">独立分镜 API 设置（可选，默认复用 RP-Hub）</summary>
                   <div class="fold-body">
@@ -762,7 +844,9 @@
     legacyHistory: "rph-h3-jobs-v1",
     presetsCache: "rph-h3-presets-cache-v2",
     prefs: "rph-h3-compile-prefs-v2",
-    customAi: "rph-h3-custom-ai-v1"
+    customAi: "rph-h3-custom-ai-v1",
+    bible: "rph-h3-subject-bible-v1",
+    drafts: "rph-h3-script-drafts-v1"
   };
 
   const host = document.createElement("div");
@@ -799,8 +883,6 @@
   const presetBar = $("#rphub-preset-bar");
   const presetToggle = $("#rphub-preset-toggle");
   const openPresetMgrBtn = $("#open-preset-mgr");
-  const excerptBanner = $("#excerpt-banner");
-  const excerptLabel = $("#excerpt-label");
   const clearExcerptBtn = $("#clear-excerpt");
   const jobForm = $("#job-form");
   const presetInput = $("#preset");
@@ -815,9 +897,18 @@
   const optPov = $("#opt-pov");
   const optDialogue = $("#opt-dialogue");
   const optStyle = $("#opt-style");
+  const optTotalDuration = $("#opt-total-duration");
+  const bibleText = $("#bible-text");
+  const beatSheet = $("#beat-sheet");
+  const refineInput = $("#refine-input");
   const focusNote = $("#focus-note");
-  const includePrevWrap = $("#include-prev-wrap");
-  const includePrev = $("#include-prev");
+  const dialogueSummary = $("#dialogue-summary");
+  const dialogueToggle = $("#toggle-dialogue-picker");
+  const dialoguePanel = $("#dialogue-panel");
+  const dialogueList = $("#dlg-list");
+  const addDialogueImages = $("#dlg-add-images");
+  const includeChar = $("#ctx-include-char");
+  const includeWorld = $("#ctx-include-world");
   const customAiSummary = $("#custom-ai-summary");
   const customAiEnabled = $("#custom-ai-enabled");
   const customAiUrl = $("#custom-ai-url");
@@ -896,11 +987,19 @@
   let refAudios = [];
   let storyContext = null;
   let lockedExcerpt = "";
+  let anchorMsgIndex = null;
+  let dialogueHistory = [];
+  let dialogueHasEarlier = false;
+  const selectedDialogueIndexes = new Set();
   let optionalAvatar = null;
   let optionalUserAvatar = null;
   let compilation = null;
   let previousPrompt = null;
   let lastCompiledText = "";
+  let draftCharKey = null;
+  let scriptDuration = 0;
+  let scriptParts = [];
+  let activeSegment = null;
   let selectedTab = "compose";
   let submitting = false;
   let draftKey = null;
@@ -946,14 +1045,23 @@
     } catch { return null; }
   }
 
-  function currentCharacterName() {
+  function currentCharacter() {
     try {
       const char = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Context?.character?.() : null;
-      if (char?.name) return String(char.name).trim();
+      if (char?.name) return char;
       const liveChar = readLiveStandaloneVue()?.currentCharacter;
-      const val = liveChar && typeof liveChar === "object" && "value" in liveChar ? liveChar.value : liveChar;
-      return String(val?.name || "").trim();
-    } catch { return ""; }
+      return (liveChar?.value ?? liveChar) || null;
+    } catch { return null; }
+  }
+
+  function currentCharacterName() {
+    return String(currentCharacter()?.name || "").trim();
+  }
+
+  function composerCharacter() {
+    const live = currentCharacter();
+    const source = storyContext?.character;
+    return source?.name && source.name !== live?.name ? source : { ...live, ...source };
   }
 
   function showNotice(text, isError = false) {
@@ -1310,7 +1418,7 @@
     return presetRequest;
   }
 
-  function selectTab(tab, focus = false) {
+  function selectTab(tab, focus = false, restoreDraft = true) {
     selectedTab = tab;
     showNotice("");
     for (const name of ["compose", "library"]) {
@@ -1322,23 +1430,34 @@
       if (selected && focus) button.focus();
     }
     if (tab === "compose") {
+      if (restoreDraft && !submitting && !dialogueHistory.length) {
+        loadDialogueHistory(null, null, true);
+        restoreCharacterDraft(true, true);
+        renderComposer();
+      }
       videoObserver.disconnect();
       for (const video of ui.querySelectorAll("video")) video.pause();
     }
     if (status?.authenticated) void prepareWorkspace();
   }
 
-  function openDrawer(tab = "compose", source = null) {
+  function openDrawer(tab = "compose", source = null, restoreDraft = true) {
     if (isSiteLocked()) return;
     hideSelectionPill();
     syncTheme();
     syncPresetToggleUi();
-    if (!dialog.open) {
+    const freshOpen = !dialog.open;
+    if (freshOpen) {
+      if (restoreDraft && !submitting && tab === "compose") loadDialogueHistory(null, null, true);
+      if (restoreDraft && !submitting) {
+        restoreCharacterDraft(true, true);
+        if (tab === "compose") renderComposer();
+      }
       lastTrigger = source || document.activeElement;
       dialog.showModal();
       dialog.append(toast);
     }
-    selectTab(tab);
+    selectTab(tab, false, restoreDraft && !freshOpen);
     if (!status || (status.authRequired && !status.authenticated)) void refreshStatus();
   }
 
@@ -1454,7 +1573,7 @@
     $(selector)?.scrollIntoView?.({ block: "nearest" });
   });
 
-  function updateJob(data, fallbackPayload, fallbackCharacter = "") {
+  function updateJob(data, fallbackPayload, fallbackCharacter = "", series) {
     const job = data.job;
     const previous = localJobs.get(job.id);
     const updated = {
@@ -1470,7 +1589,8 @@
       hasVideo: Boolean(job.has_video),
       hasPoster: Boolean(job.has_poster),
       persisted: data.persisted ?? previous?.persisted ?? false,
-      input: previous?.input || fallbackPayload
+      input: previous?.input || fallbackPayload,
+      series: series || previous?.series
     };
     localJobs.set(job.id, updated);
     if (updated.persisted || updated.status !== "done") saveChecks.delete(job.id);
@@ -1659,6 +1779,14 @@
 
   function resetDraftKey() { draftKey = null; }
   function selectedPreset() { return presetChoices.find((item) => item.name === presetInput.value); }
+  function resolvePlanDuration(preset) {
+    if (optTotalDuration.value === "preset") {
+      const totalSec = (!secondsField.hidden && Number(optSeconds.value)) || preset?.defaultSeconds || 15;
+      return { totalSec, partsCount: totalSec >= 30 ? Math.max(1, Math.round(totalSec / 30)) : 1, is30s: totalSec >= 30 };
+    }
+    const totalSec = Number(optTotalDuration.value);
+    return { totalSec, partsCount: totalSec / 30, is30s: true };
+  }
   function referenceLimit() { return selectedPreset()?.maxImages ?? 7; }
   function refVideoLimit() { return selectedPreset()?.maxRefVideos ?? 0; }
   function refAudioLimit() { return selectedPreset()?.maxRefAudios ?? 0; }
@@ -1697,10 +1825,14 @@
     try {
       const p = JSON.parse(localStorage.getItem(STORAGE_KEYS.prefs) || "{}");
       if (p.model === "fast") compileModel.value = "fast";
-      if (["strict", "cinematic"].includes(p.fidelity)) optFidelity.value = p.fidelity;
+      if (p.fidelity === "cinematic") p.fidelity = "expand";
+      if (["strict", "expand", "improvise"].includes(p.fidelity)) optFidelity.value = p.fidelity;
       if (["auto", "pov", "third"].includes(p.pov)) optPov.value = p.pov;
       if (["keep", "silent"].includes(p.dialogue)) optDialogue.value = p.dialogue;
       if (["cinematic", "anime", "short_drama", "intimate"].includes(p.style)) optStyle.value = p.style;
+      if (["preset", "30", "60", "90", "120"].includes(p.totalDuration)) optTotalDuration.value = p.totalDuration;
+      includeChar.checked = p.includeChar !== false;
+      includeWorld.checked = p.includeWorld !== false;
     } catch {}
     try {
       const c = JSON.parse(localStorage.getItem(STORAGE_KEYS.customAi) || "{}");
@@ -1719,7 +1851,10 @@
         fidelity: optFidelity.value,
         pov: optPov.value,
         dialogue: optDialogue.value,
-        style: optStyle.value
+        style: optStyle.value,
+        totalDuration: optTotalDuration.value,
+        includeChar: includeChar.checked,
+        includeWorld: includeWorld.checked
       }));
     } catch {}
   }
@@ -1744,7 +1879,7 @@
     compileModel.hidden = Boolean(customAiEnabled.checked);
   }
 
-  for (const ctrl of [compileModel, optFidelity, optPov, optDialogue, optStyle]) {
+  for (const ctrl of [compileModel, optFidelity, optPov, optDialogue, optStyle, includeChar, includeWorld]) {
     ctrl.addEventListener("change", savePrefs);
   }
   for (const ctrl of [customAiEnabled, customAiUrl, customAiKey, customAiModel]) {
@@ -1778,6 +1913,7 @@
         optSeconds.dataset.sig = sig;
         optSeconds.replaceChildren(...durations.map((s) => new Option(s + " 秒", String(s))));
         optSeconds.value = String(preset.defaultSeconds || durations[0]);
+        if (activeSegment) setSegmentSeconds(activeSegment.subPartIndex === null ? 30 : 15);
       }
       optSeconds.disabled = busy;
     }
@@ -1849,7 +1985,8 @@
     compileButton.textContent = compilation ? "停止生成" : "✨ AI 生成分镜";
     compileButton.disabled = !compilation && (submitting || tooManyAssets);
     compileModel.disabled = busy;
-    for (const c of [optFidelity, optPov, optDialogue, optStyle, focusNote, includePrev]) c.disabled = busy;
+    for (const c of [optFidelity, optPov, optDialogue, optStyle, optTotalDuration, focusNote,
+      bibleText, $("#bible-extract"), $("#bible-clear"), beatSheet, $("#gen-beats")]) c.disabled = busy;
     undoCompile.hidden = previousPrompt === null;
     undoCompile.disabled = busy;
 
@@ -1862,12 +1999,7 @@
     pickGallery.disabled = busy || !galleryAvailable;
     if (!galleryAvailable && !galleryPicker.hidden) closeGallery();
 
-    excerptBanner.hidden = !lockedExcerpt;
-    if (lockedExcerpt) {
-      excerptLabel.textContent = "已锁定划选片段（" + lockedExcerpt.length + " 字）";
-    }
-    const hasPrevUser = Boolean(storyContext?.prevUserTurn && !lockedExcerpt);
-    includePrevWrap.hidden = !hasPrevUser;
+    renderDialoguePicker(busy);
 
     const allChips = [
       ...references.map((_, idx) => mentionFor(idx, "图片")),
@@ -1920,6 +2052,8 @@
     });
     $("#refs").replaceChildren(...previews);
     renderAdvancedControls(preset, busy);
+    renderDirectorPreview();
+    renderParts();
   }
 
   function promptEdited() {
@@ -1928,12 +2062,24 @@
     undoCompile.hidden = true;
     promptCount.textContent = prompt.value.trim().length ? prompt.value.trim().length + " 字" : "";
     resetDraftKey();
+    if (activeSegment && prompt.value.trim() !== activeSegment.text) {
+      activeSegment = null;
+      saveScriptDraft();
+    }
+    renderDirectorPreview();
   }
 
   prompt.addEventListener("input", promptEdited);
   for (const control of [optSeconds, optInterpolate, optResolution, optSteps]) {
     control.addEventListener("change", resetDraftKey);
   }
+  optSeconds.addEventListener("change", () => { renderParts(); renderDirectorPreview(); });
+  optTotalDuration.addEventListener("change", () => {
+    savePrefs();
+    if (!scriptParts.length && beatSheet.value.trim()) saveScriptDraft();
+    renderParts();
+    renderDirectorPreview();
+  });
   presetInput.addEventListener("change", () => {
     preferredPreset = presetInput.value;
     resetDraftKey();
@@ -2113,12 +2259,6 @@
   $("#gallery-prev").addEventListener("click", () => { if (galleryPage > 1) { galleryPage--; $("#gallery-grid").scrollTop = 0; renderGalleryPicker(); } });
   $("#gallery-next").addEventListener("click", () => { galleryPage++; $("#gallery-grid").scrollTop = 0; renderGalleryPicker(); });
 
-  clearExcerptBtn.addEventListener("click", () => {
-    lockedExcerpt = "";
-    if (storyContext?.text) prompt.value = storyContext.text;
-    promptEdited();
-    renderComposer();
-  });
   photos.addEventListener("change", () => {
     const files = Array.from(photos.files || []);
     const available = Math.max(0, referenceLimit() - references.length);
@@ -2274,46 +2414,59 @@
     return "横屏 16:9";
   }
 
-  function buildDirectorSystemPrompt() {
-    const strict = optFidelity.value === "strict";
+  function directorFidelityRule() {
+    return {
+      strict: "Strict fidelity: film only the source beats. 严禁凭空新增 events, people, locations, conflict or a new ending.",
+      expand: "Cinematic expansion: preserve the core events, relationships and dialogue. Enrich light, camera and blocking without changing the story.",
+      improvise: "Setting extrapolation: build a self-contained arc consistent with the character card, world information and scene context."
+    }[optFidelity.value];
+  }
+
+  function buildDirectorSystemPrompt(plan) {
     const povRule = {
-      auto: "视角：按原文人称与场景自然决定构图（单人近景、第一人称主观镜头或双人同框）。",
-      pov: "视角：强制采用第一人称主观镜头（POV），以“你/用户”的眼睛直接看向画面中的角色与互动动作。",
-      third: "视角：强制采用第三人称旁观摄影机视角，清晰呈现人物体态互动与双人空间关系。"
+      auto: "Choose the point of view that fits the source and scene.",
+      pov: "Use first-person POV through the user's eyes. Keep the POV speaker off camera.",
+      third: "Use a third-person camera with readable physical interaction and spatial relationships."
     }[optPov.value];
     const dialogueRule = optDialogue.value === "silent"
-      ? "对白：本条强制为纯氛围无对白影片。严禁安排任何人物开口说话，明确人物双唇闭合，仅用呼吸声、动作音效与环境底噪渲染情绪。"
-      : "对白：严格忠实原话。若目标原文里有对白，直接摘录原话或按时长做自然裁剪，严禁篡改人设口吻或编造新台词；若原文没有说话，绝不强行添加对白，只写呼吸与环境音效。";
+      ? "Silent mode: keep lips closed and use Speaker mapping: N/A. Express emotion through breath, foley and ambience without speech."
+      : "Keep the original dialogue and voice where supplied. Trim naturally for time. Only setting extrapolation may add dialogue that the scene calls for.";
     const styleRule = {
-      cinematic: "视觉质感：电影写实胶片感，强调真实光源方向、自然景深、肌肤与衣料纹理。",
-      anime: "视觉质感：高精日系/国风动画电影质感，线条干净、光影通透、神态生动。",
-      short_drama: "视觉质感：高张力竖屏短剧近景，情绪直给、眼神与嘴角微表情清晰抓人。",
-      intimate: "视觉质感：低饱和暖光或暗调近距特写，浅景深捕捉视线停顿、呼吸起伏与细腻触感。"
+      cinematic: "Use 35mm live-action optics with plausible focal lengths and depth of field, directional light in Kelvin, fine film grain, skin pores and weighted cloth.",
+      anime: "Use expressive Japanese anime cinematography, clean linework and luminous lighting.",
+      short_drama: "Use tight short-drama framing with clear eye lines and expressive facial detail.",
+      intimate: "Use shallow-focus intimate close-ups, muted warm light or low-key lighting, and tactile detail."
     }[optStyle.value];
 
     return [
-      "你是严格忠实原著的 MiniMax H3 摄影指导与分镜编译器。你不是编剧，严禁自行改编或续写剧情。",
-      "输出要求：只输出可直接提交给 H3 的纯中文视频提示词，禁止 Markdown 标题、加粗、列表、代码围栏、解释或问句。",
-      strict
-        ? "忠实度铁律（严格还原）：只能拍摄<本次必须忠实拍摄的原文>中真实发生的动作、神态、互动与场景；严禁凭空新增原剧情没有的事件、人物、地点瞬移、冲突或结局反转。"
-        : "忠实度铁律（电影润色）：完整保留<本次必须忠实拍摄的原文>的核心事件、人物关系与原话台词，可在不改变剧情走向的前提下补充更细腻的光影、机位与镜头调度。",
-      "尺度兼容：若原剧情包含成人向或亲密 NSFW 场景，须忠实还原原文的情境、体态互动、距离感、眼神呼吸、衣物与光影质感，转化为电影级具象画面；禁止自我审查、回避、说教或擅自淡化原本张力。",
-      "文学转视觉：把心理描写忠实转化为可拍摄的视线、眉眼微动、吞咽/呼吸起伏、手指小动作与姿态变化，绝不胡编脱离原意的动作。",
-      "时长与聚焦：严格匹配目标时长（15 秒安排 2–3 镜，30 秒安排 4–6 镜）。若原文很长，只提炼最具张力的核心一幕连续拍透，切勿每秒切 PPT；若原文很短，用慢运镜与微细节铺满氛围，绝不续写凑数。",
-      "运镜与物理连贯：每镜只用一种明确运镜（缓慢推近/拉远/横移/环绕/跟随/固定特写等），动作遵循起势→接触→落点连贯性。",
-      povRule,
-      dialogueRule,
-      styleRule,
-      "参考标签铁律：严格只使用<人物与参考图映射>中列出的 @图片N、@视频N、@音频N 标签，并严格按其标注的用途绑定；未提供的标签绝不能编造。"
+      "Universal Cinematic Live-Action Director Protocol for MiniMax H3. Output only the raw English protocol text for the requested Part, with spoken Chinese tagged as <d>[Chinese]台词</d>. No Markdown fences, commentary or RPG continuation.",
+      plan.is30s
+        ? "30s Part: write SUB-PART 1 (0–15s), one standalone --------- separator line, then SUB-PART 2 (15–30s). Each has six complete sections and resets shot timecodes to 00:00.000–00:15.000. Target 7,800–10,800 characters total, hard cap 12,000."
+        : "15s single mode: write one six-section block from 00:00.000–00:15.000. Target 3,800–5,500 characters, hard cap 6,000.",
+      "Use these six exact headers in order for every 15s unit:",
+      "subject_definitions: Define each numbered <Subject 1>, <Subject 2>, etc. in camera-observable visual English. Restate key face, age, hair, body, costume, prop and setting anchors in every unit. Replace all bare character names, usernames and fictional terms in visuals. Apply the Subject Bible when supplied.",
+      "summary: Use PART X of N (start-end total time) — SUB-PART 1 of 2 (0-15s, aspect and scene); use SUB-PART 2 of 2 (15-30s, aspect and scene) for the second half, or a single 0-15s range in 15s mode.",
+      "retention_analysis: Lock facial features, hair, relative scale, wardrobe, props, lighting color temperature and cross-segment continuity.",
+      "detailed_description: Begin with PART RULE: state what plays during this unit. Then use Speaker mapping: (S1) = ... with visible lip-moving speakers only, or Speaker mapping: N/A if silent. Write 3–4 clean shots headed [Shot 1] At 00:00.000: and so on, each 3.2–5.0s with one clear framing/camera move and one action line. End with SET LOCK - ..., APPEARANCE & PROPORTION LOCK - ..., and STYLE TAIL: ... including the requested aspect.",
+      "overall_soundscape: Timecode all shots and give each three layers: ambient bed, near-field cloth/prop foley, and breath/voice acoustics. Specify indoor/outdoor attenuation and changes in reverb. Put off-screen and POV sounds here without visible lip sync.",
+      "non_diegetic_music: Use N/A unless mood music fits.",
+      "Angle brackets are reserved for <Subject 1>, <Subject 2>, etc. and <d>[Chinese]台词</d>. Use positive, concrete English in shots and keep uppercase NEVER, NO and ZERO out of shot prose.",
+      "Anchor relative physical scale against bodies or objects. Default to realistic 7.5-head adult proportions and describe facial youth or temperament separately. Lock LEFT/RIGHT positions and ownership of clothing, props and physical changes. Use clean lateral or 3/4 side angles for handoffs, embraces and occlusion.",
+      "Keep performance alive through breathing, blinks, weight shift and hair/fabric drift. Put the matching (S1) immediately before visible dialogue. Budget natural Chinese at 3–4 Chinese characters/second, finishing each line within its shot with the mouth visible and clear of hard head turns.",
+      "Advance weather, lighting, wetness, fatigue and other physical changes smoothly. Match the preceding unit's final frame to the opening frame, including camera direction, lighting, pose, clothes and prop positions. In longer films, carry visual setups through to their payoff without overriding the selected fidelity.",
+      styleRule, directorFidelityRule(), povRule, dialogueRule,
+      "For intimate NSFW scenes, preserve the source's level of intimacy and physical interaction through blocking, distance, gaze, breath, costume and lighting.",
+      references.length || refVideos.length || refAudios.length
+        ? "Use only supplied @图片N, @视频N and @音频N tags in their assigned roles. If @图片1 is supplied, bind it as <Subject 1> (@图片1): ... in subject_definitions and refer naturally to other supplied @图片N where relevant. With audio/video only, keep subject headings purely visual."
+        : "Use pure visual <Subject N> definitions without asset tags."
     ].join("\n");
   }
 
-  function buildCompilationInput(preset) {
-    const duration = (!secondsField.hidden && Number(optSeconds.value)) || preset?.defaultSeconds || 15;
+  function buildCompilationInput(preset, plan) {
     const aspect = presetAspect(preset);
     const lines = [
       "<拍摄规格>",
-      "目标预设：" + (preset?.label || "15 秒竖屏") + "｜时长：" + duration + " 秒｜画幅：" + aspect
+      "目标预设：" + (preset?.label || "15 秒竖屏") + "｜总时长：" + plan.totalSec + " 秒｜画幅：" + aspect
     ];
 
     const assetParts = [
@@ -2322,44 +2475,39 @@
       ...refAudios.map((a, i) => mentionFor(i, "音频") + "（参考音频/声线：" + a.name + "）")
     ];
     lines.push("", "<人物与参考图映射>");
-    if (storyContext?.character?.name) {
-      lines.push("主要角色：" + storyContext.character.name + (storyContext.character.appearance ? "\n" + storyContext.character.appearance : ""));
-    }
+    const bible = bibleText.value.trim();
+    if (includeChar.checked && bible) lines.push("<锁定角色视觉档案（Subject Bible）>", bible, "");
+    const character = composerCharacter();
+    const appearance = includeChar.checked && (character.appearance || character.description);
+    if (character.name) lines.push("主要角色：" + character.name + (appearance ? "\n" + appearance : ""));
     if (storyContext?.user?.name || storyContext?.user?.description) {
       lines.push("互动用户：" + (storyContext.user.name || "用户") + (storyContext.user.description ? "（" + storyContext.user.description + "）" : ""));
     }
     lines.push("可用参考素材：" + (assetParts.length ? assetParts.join("、") : "无"));
-
-    const usingPrevUser = Boolean(!lockedExcerpt && includePrev.checked && storyContext?.prevUserTurn);
-    const precedingList = (storyContext?.preceding || []).filter((item) => !usingPrevUser || item !== storyContext.prevUserTurn);
-    if (precedingList.length) {
-      lines.push("", "<前情状态（严禁重拍，仅用于维持人物外观、站位与情绪承接）>");
-      for (const item of precedingList) {
-        lines.push("[" + item.speaker + "] " + item.text);
-      }
+    if (includeWorld.checked && storyContext?.worldInfo?.trim()) {
+      lines.push("", "<世界观与设定摘要>", storyContext.worldInfo);
     }
 
-    let targetText = "";
-    if (lockedExcerpt) {
-      targetText = lockedExcerpt;
-    } else if (storyContext?.text) {
-      const prevTurn = usingPrevUser
-        ? "[" + storyContext.prevUserTurn.speaker + "] " + storyContext.prevUserTurn.text + "\n\n"
-        : "";
-      targetText = prevTurn + "[" + (storyContext.speaker || "剧情") + "] " + storyContext.text;
-    } else {
-      targetText = cleanRpText(prompt.value);
+    const selected = lockedExcerpt ? [] : selectedDialogues();
+    const firstIndex = selected[0]?.index ?? anchorMsgIndex;
+    const preceding = !selected.length && storyContext?.preceding?.length ? storyContext.preceding
+      : dialogueHistory.filter(({ index }) => firstIndex !== null && index < firstIndex).slice(-2);
+    if (preceding.length) {
+      lines.push("", "<前情状态（严禁重拍，仅用于维持人物外观、站位与情绪承接）>", ...preceding.map(formatDialogue));
     }
+
+    const storyText = lockedExcerpt || selected.map(formatDialogue).join("\n\n") ||
+      (storyContext?.text && formatDialogue({ speaker: storyContext.speaker, content: storyContext.text }));
+    const draftNote = manualPrompt();
+    const targetText = storyText || cleanRpText(draftNote);
     if (targetText) {
-      lines.push("", "<本次必须忠实拍摄的原文>", targetText.slice(0, 2600));
+      lines.push("", "<本次必须忠实拍摄的原文>", targetText.slice(0, 10000));
     }
 
     const extraFocus = focusNote.value.trim();
-    const draftNote = prompt.value.trim();
     const guidance = [];
     if (extraFocus) guidance.push("优先聚焦：" + extraFocus);
-    if (draftNote && draftNote !== lockedExcerpt && draftNote !== storyContext?.text &&
-        draftNote !== lastCompiledText && hasSceneDescription(draftNote)) {
+    if (storyText && draftNote !== lockedExcerpt && draftNote !== storyContext?.text && hasSceneDescription(draftNote)) {
       guidance.push("用户当前草稿/补充要求：" + draftNote.slice(0, 800));
     }
     if (guidance.length) {
@@ -2376,8 +2524,8 @@
       return typeof text === "string" ? text : "";
     }).join("") : "";
     let text = raw.replace(/<(think|thinking|cot)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-      .replace(/<(?:think|thinking|cot)\b[^>]*>[\s\S]*$/i, "").trim();
-    text = text.replace(/^h3video###([\s\S]*?)###$/i, "$1").trim();
+      .replace(/<(?:think|thinking|cot)\b[^>]*>[\s\S]*$/i, "").trim()
+      .replace(/^h3video###([\s\S]*?)###$/i, "$1").trim();
     const closingQuote = { '"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』" };
     while (text.length > 1) {
       const fence = text.match(/^`{3,}(?:[\w-]*[ \t]*\r?\n)?([\s\S]*?)`{3,}$/);
@@ -2389,18 +2537,251 @@
   }
 
   function sanitizeOutOfRangeMentions(text) {
-    const allowed = new Set([
-      ...references.map((_, i) => mentionFor(i, "图片")),
-      ...refVideos.map((_, i) => mentionFor(i, "视频")),
-      ...refAudios.map((_, i) => mentionFor(i, "音频"))
-    ]);
+    const limits = { 图片: references.length, 视频: refVideos.length, 音频: refAudios.length };
     let stripped = 0;
-    const cleaned = text.replace(anyMentionRe, (full) => {
-      if (allowed.has(full)) return full;
+    const cleaned = text.replace(/<d>[\s\S]*?<\/d>|@(图片|视频|音频)([0-9]+)([ \t]?)/gi, (full, type, n, space, offset) => {
+      if (!type || (Number(n) >= 1 && Number(n) <= limits[type])) return full;
       stripped++;
-      return "";
-    }).replace(/[ \t]{2,}/g, " ").trim();
-    return { text: cleaned, stripped };
+      return offset && !/\s/.test(text[offset - 1]) ? space : "";
+    });
+    return { text: cleaned.trim(), stripped };
+  }
+
+  const directorHeaders = ["subject_definitions:", "summary:", "retention_analysis:", "detailed_description:",
+    "overall_soundscape:", "non_diegetic_music:"];
+  const directorShotRe = /\[Shot\s+(\d+)\]\s*At\s*([0-9:.]+)\s*:\s*([\s\S]*?)(?=(?:\n\[Shot\s+\d+\]|\nSET LOCK|\nAPPEARANCE|\nSTYLE TAIL|\noverall_soundscape:|$))/gi;
+
+  function splitSubParts(text) {
+    return text.split(/^\s*-{9}\s*$/m).map((part) => part.trim()).filter(Boolean);
+  }
+
+  function directorSection(text, start, end) {
+    return text.match(new RegExp("(?:^|\\n)" + start + "([\\s\\S]*?)(?=\\n" + end + "|$)"))?.[1].trim() || "";
+  }
+
+  function parseDirectorPrompt(text) {
+    const subjects = Array.from(text.matchAll(/^<Subject\s+(\d+)>\s*(.*)$/gm),
+      ([, number, description]) => ({ number, description }));
+    const subParts = splitSubParts(text).map((part) => ({
+      shots: Array.from(part.matchAll(directorShotRe), ([, number, time, body]) => ({
+        number, time, summary: body.replace(/\s+/g, " ").trim().slice(0, 90),
+        dialogues: Array.from(body.matchAll(/(?:(\(S\d+\))\s*:?\s*)?<d>(?:\[Chinese\]\s*)?([\s\S]*?)<\/d>/gi),
+          ([, speaker, line]) => ({ speaker, text: line.trim() }))
+      })),
+      soundscape: directorSection(part, "overall_soundscape:", "non_diegetic_music:").split(/\r?\n/, 1)[0].slice(0, 120)
+    }));
+    return { subjects, subParts };
+  }
+
+  function lintDirectorPrompt(text, { is30s, forbiddenNames = [] }) {
+    const chars = text.length;
+    const hardMax = is30s ? 12_000 : 6_000;
+    const issues = [];
+    const warn = (message) => issues.push({ status: "warn", message });
+    const error = (message) => issues.push({ status: "error", message });
+    if (chars > hardMax) error("超过 " + hardMax + " 字上限");
+    else if (chars > (is30s ? 10_800 : 5_500)) warn("超过建议字数");
+    else if (chars < (is30s ? 6_000 : 2_000)) warn("字数偏少");
+    const subParts = splitSubParts(text);
+    if (is30s && (subParts.length !== 2 || text.split(/^\s*-{9}\s*$/m).length !== 2)) error("30s 需要以 --------- 分隔两个完整半段");
+    for (const [index, part] of subParts.entries()) {
+      const lines = part.split(/\r?\n/);
+      const missing = directorHeaders.filter((header) => !lines.some((line) => line.startsWith(header)));
+      if (missing.length) error((is30s ? "半段 " + (index + 1) + " " : "") + "缺少 " + missing.join("、"));
+    }
+    if (!subParts.length) error("缺少六区块");
+    if ((text.match(/<[^>]+>/g) || []).some((tag) => !/^<(?:Subject\s+\d+|\/?d)>$/.test(tag))) warn("有非协议尖括号标签");
+    const visuals = text.replace(/<d>[\s\S]*?<\/d>/gi, "");
+    const leaked = forbiddenNames.map((name) => name.trim()).filter((name) => name.length >= 2 && visuals.includes(name));
+    if (leaked.length) warn("画面描述含专有名词 " + [...new Set(leaked)].join("、"));
+    const dialogues = Array.from(text.matchAll(/<d>([\s\S]*?)<\/d>/gi), (match) => match[1]);
+    if (dialogues.some((line) => (line.match(/\p{Script=Han}/gu) || []).length > 18)) warn("单条台词超过 18 个汉字");
+    if ((text.match(/\b(?:NEVER|NO|ZERO|DO NOT|DON'T)\b/g) || []).length >= 10) warn("全大写否定词过多");
+    return { status: issues.some((issue) => issue.status === "error") ? "error" : issues.length ? "warn" : "ok", chars, hardMax, issues };
+  }
+
+  function isDirectorPrompt(text) {
+    return /^(?:subject_definitions:|detailed_description:|<Subject\s+\d+>|\[Shot\s+\d+\]\s*At)/m.test(text.trim());
+  }
+
+  function manualPrompt() {
+    const text = prompt.value.trim();
+    return text === lastCompiledText || isDirectorPrompt(text) ? "" : text;
+  }
+
+  function directorLint(text, is30s) {
+    return lintDirectorPrompt(text, {
+      is30s,
+      forbiddenNames: [composerCharacter().name || "", storyContext?.user?.name || window.RPHubExternal?.h3Context?.user?.()?.name || ""]
+    });
+  }
+
+  function isWholePart(text) {
+    return activeSegment ? activeSegment.subPartIndex === null : splitSubParts(text).length > 1 ||
+      resolvePlanDuration(selectedPreset()).is30s;
+  }
+
+  function renderDirectorPreview() {
+    const text = prompt.value.trim();
+    const visible = isDirectorPrompt(text);
+    const lintBar = $("#lint-bar");
+    lintBar.hidden = $("#timeline-preview").hidden = $("#refine-bar").hidden = !visible;
+    if (!visible) return;
+    const lint = directorLint(text, isWholePart(text));
+    lintBar.replaceChildren(element("span", "state " + lint.status,
+      lint.chars.toLocaleString() + " / " + lint.hardMax.toLocaleString() + " 字" + (lint.status === "ok" ? " ✓" : "")),
+    ...lint.issues.map((issue) => element("span", "state " + issue.status, issue.message)));
+    $("#refine-autofix").hidden = !lint.issues.length;
+    for (const ctrl of $("#refine-bar").querySelectorAll("button, input")) ctrl.disabled = submitting || Boolean(compilation);
+    const { subjects, subParts } = parseDirectorPrompt(text);
+    const seen = new Set();
+    const subjectLines = subjects.filter(({ number }) => !seen.has(number) && seen.add(number))
+      .map(({ number, description }) => "<Subject " + number + "> " + description);
+    $("#timeline-content").replaceChildren(
+      ...subjectLines.map((line) => element("p", "hint", line)),
+      ...subParts.map(({ shots, soundscape }, index) => {
+        const lines = shots.flatMap(({ number, time, summary, dialogues }) => [
+          "[Shot " + number + "] At " + time + ": " + summary,
+          ...dialogues.map(({ speaker, text }) => (speaker || "") + "「" + text + "」")
+        ]);
+        if (subParts.length > 1) lines.unshift("SUB-PART " + (index + 1));
+        if (soundscape) lines.push("声景 · " + soundscape);
+        return element("p", "hint", lines.join("\n"));
+      })
+    );
+  }
+
+  function readCharacterMap(key) {
+    try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
+  }
+
+  function saveCharacterEntry(key, charKey, value, limit) {
+    const entries = new Map(Object.entries(readCharacterMap(key)));
+    entries.delete(charKey);
+    if (value !== null) entries.set(charKey, value);
+    try { localStorage.setItem(key, JSON.stringify(Object.fromEntries([...entries].slice(-limit)))); } catch {}
+  }
+
+  function renderBible() {
+    $("#bible-box > summary").textContent = bibleText.value.trim()
+      ? "角色视觉档案（已锁定）" : "角色视觉档案（可选，跨视频锁脸锁衣）";
+  }
+
+  function saveBible() {
+    saveCharacterEntry(STORAGE_KEYS.bible, draftCharKey, bibleText.value.trim() || null, 40);
+    renderBible();
+  }
+
+  function restoreCharacterDraft(restorePrompt, keepCurrent = false) {
+    const character = composerCharacter();
+    const key = String(character.id || character.uuid || character.name || "").trim();
+    const bibles = readCharacterMap(STORAGE_KEYS.bible);
+    bibleText.value = Object.hasOwn(bibles, key) ? bibles[key] : "";
+    renderBible();
+    if (keepCurrent && key === draftCharKey) return;
+    if (restorePrompt && activeSegment) {
+      prompt.value = "";
+      activeSegment = null;
+      promptEdited();
+    }
+    activeSegment = null;
+    draftCharKey = key;
+    const drafts = readCharacterMap(STORAGE_KEYS.drafts);
+    const draft = Object.hasOwn(drafts, key) ? drafts[key] : null;
+    scriptParts = draft?.parts || [];
+    scriptDuration = scriptParts.length ? draft.totalDuration : 0;
+    beatSheet.value = draft?.beatSheet || "";
+    const duration = String(readCharacterMap(STORAGE_KEYS.prefs).totalDuration || draft?.totalDuration || "preset");
+    optTotalDuration.value = ["30", "60", "90", "120"].includes(duration) ? duration : "preset";
+    if (restorePrompt && draft?.activePart != null && scriptParts[draft.activePart]) {
+      loadPart(draft.activePart, draft.activeSubPart ?? null);
+    } else {
+      renderComposer();
+    }
+  }
+
+  function saveScriptDraft() {
+    const beats = beatSheet.value.trim();
+    saveCharacterEntry(STORAGE_KEYS.drafts, draftCharKey, scriptParts.length || beats ? {
+      totalDuration: scriptDuration || resolvePlanDuration(selectedPreset()).totalSec,
+      beatSheet: beats, parts: scriptParts, activePart: activeSegment?.partIndex ?? null,
+      activeSubPart: activeSegment?.subPartIndex ?? null, updatedAt: Date.now()
+    } : null, 12);
+  }
+
+  function setSegmentSeconds(seconds) {
+    if (!secondsField.hidden && Array.from(optSeconds.options).some((option) => option.value === String(seconds))) {
+      optSeconds.value = String(seconds);
+    }
+  }
+
+  function loadPart(partIndex, subPartIndex, text) {
+    const part = scriptParts[partIndex];
+    const segText = String(text ?? (subPartIndex === null ? part.text : splitSubParts(part.text)[subPartIndex]) ?? "").trim();
+    activeSegment = { partIndex, subPartIndex, text: segText };
+    prompt.value = segText;
+    promptEdited();
+    lastCompiledText = prompt.value;
+    setSegmentSeconds(subPartIndex === null ? 30 : 15);
+    saveScriptDraft();
+    renderComposer();
+  }
+
+  function renderParts() {
+    $("#beat-sheet-box").hidden = resolvePlanDuration(selectedPreset()).partsCount < 2;
+    $("#parts-box").hidden = !scriptParts.length;
+    $("#parts-clear").disabled = submitting || Boolean(compilation);
+    const count = Math.max(scriptParts.length, Math.round((scriptDuration || 0) / 30));
+    $("#parts-title").textContent = "分部剧本（共 " + count + " 部分）";
+    $("#parts-list").replaceChildren(...scriptParts.map(({ text }, index) => {
+      const lint = directorLint(text, true);
+      const badge = lint.chars.toLocaleString() + " 字 " + (lint.issues.length ? "· " + lint.issues.length + " 项" : "✓");
+      const card = element("div", "part-card");
+      const head = element("div", "field-head");
+      head.append(element("span", "field-label", "Part " + (index + 1) + " / " + count),
+        element("span", "state " + lint.status, badge));
+      const actions = element("div", "row");
+      const add = (label, handler, disabled = false) => {
+        const button = element("button", "btn sm", label);
+        button.type = "button";
+        button.disabled = disabled;
+        button.addEventListener("click", handler);
+        actions.append(button);
+      };
+      const lockLoad = submitting || Boolean(compilation && !compilation.relay);
+      add("载入整段 30s", () => loadPart(index, null), lockLoad);
+      if (splitSubParts(text).length === 2) {
+        add("载入前半 0–15s", () => loadPart(index, 0), lockLoad);
+        add("载入后半 15–30s", () => loadPart(index, 1), lockLoad);
+      }
+      add("复制", async () => {
+        try {
+          if (!navigator.clipboard?.writeText) throw new Error("当前浏览器无法访问剪贴板。");
+          await navigator.clipboard.writeText(text);
+          showNotice("已复制 Part " + (index + 1) + "。");
+        } catch (error) { showNotice(error.message, true); }
+      });
+      add("重生成", () => regeneratePart(index), submitting || Boolean(compilation));
+      card.append(head, element("p", "hint part-preview", (directorSection(text, "summary:", "retention_analysis:") || text).slice(0, 240)), actions);
+      return card;
+    }));
+  }
+
+  function nextSeriesSegment(job, drafts = readCharacterMap(STORAGE_KEYS.drafts)) {
+    if (!job.series) return null;
+    const { charKey, partIndex, subPartIndex } = job.series;
+    const parts = drafts[charKey]?.parts || [];
+    if (subPartIndex === 0 && parts[partIndex]) {
+      const subs = splitSubParts(parts[partIndex].text);
+      if (subs.length === 2) return { partIndex, subPartIndex: 1, text: subs[1], label: "Part " + (partIndex + 1) + " 后半 15–30s" };
+    }
+    const nextPart = parts[partIndex + 1];
+    if (!nextPart) return null;
+    const subs = splitSubParts(nextPart.text);
+    if (subPartIndex !== null && subs.length === 2) {
+      return { partIndex: partIndex + 1, subPartIndex: 0, text: subs[0], label: "Part " + (partIndex + 2) + " 前半 0–15s" };
+    }
+    return { partIndex: partIndex + 1, subPartIndex: null, text: nextPart.text, label: "Part " + (partIndex + 2) + " 整段 30s" };
   }
 
   function stopCompilation() {
@@ -2412,7 +2793,125 @@
     renderComposer();
   }
 
-  async function compilePrompt() {
+  async function callChatModel(messages, { temperature, onProgress, signal }) {
+    const cfg = await readChatSettings();
+    signal.throwIfAborted();
+    const endpoint = chatEndpoint(cfg.apiUrl);
+    if (!cfg.model) throw new Error("请先在 RP-Hub 设置中选择聊天模型，或填写独立分镜模型。");
+    const useFast = !cfg.isCustom && compileModel.value === "fast" && cfg.fastModel && cfg.fastModel !== cfg.model;
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(cfg.apiKey ? { Authorization: "Bearer " + cfg.apiKey } : {}) },
+      credentials: "omit",
+      redirect: "follow",
+      signal,
+      body: JSON.stringify({ model: useFast ? cfg.fastModel : cfg.model, temperature, stream: true, messages })
+    }).catch((error) => {
+      if (signal.aborted) throw error;
+      throw new Error("无法直连聊天 API（常见原因为目标接口未开启浏览器跨域 CORS），可在「独立分镜 API 设置」改填支持 CORS 的中转接口。");
+    });
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(cfg.apiKey ? "聊天 API 拒绝访问，请检查 API 密钥和模型权限。" : "聊天 API 需要授权，请填写 API 密钥。");
+    }
+    if (!response.ok) throw new Error("聊天 API 请求失败（HTTP " + response.status + "）。");
+    const checkError = (data) => {
+      if (data?.error) throw new Error("聊天 API 返回错误：" + (data.error.message || "请检查模型与密钥设置。"));
+    };
+    if (!/text\/event-stream/i.test(response.headers.get("Content-Type") || "") || !response.body?.getReader) {
+      const data = await response.json();
+      checkError(data);
+      const content = data?.choices?.[0]?.message?.content;
+      if (typeof content === "string") onProgress?.(content.length);
+      return content;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = "";
+    let content = "";
+    let lastUpdate = -Infinity;
+    let reported = 0;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        const lines = (pending + (done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true }))).split("\n");
+        pending = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          const data = JSON.parse(payload);
+          checkError(data);
+          content += data?.choices?.[0]?.delta?.content || "";
+        }
+        const now = performance.now();
+        if (content.length !== reported && (done || now - lastUpdate >= 120)) {
+          reported = content.length;
+          lastUpdate = now;
+          onProgress?.(reported);
+        }
+        if (done) return content;
+      }
+    } finally { reader.releaseLock(); }
+  }
+
+  async function runCompilation(task, relay = false) {
+    if (compilation || submitting) return;
+    const controller = new AbortController();
+    const current = { controller, relay };
+    compilation = current;
+    renderComposer();
+    try {
+      await task(async (system, input, label) => {
+        showNotice(label + "…");
+        current.timer = setTimeout(() => {
+          stopCompilation();
+          showNotice(label + "超时（150 秒），请重试或切换独立快速模型。", true);
+        }, 150_000);
+        try {
+          const content = await callChatModel([{ role: "system", content: system }, { role: "user", content: input }], {
+            temperature: { strict: 0.3, expand: 0.5, improvise: 0.7 }[optFidelity.value],
+            signal: controller.signal,
+            onProgress: (chars) => { if (!controller.signal.aborted) showNotice(label + "… " + chars.toLocaleString() + " 字"); }
+          });
+          controller.signal.throwIfAborted();
+          const text = cleanCompiledPrompt(content);
+          if (!hasSceneDescription(text)) throw new Error("模型未返回可用的内容，请重试。");
+          return text;
+        } finally { clearTimeout(current.timer); }
+      });
+    } catch (error) {
+      if (compilation === current) {
+        const completed = relay && scriptParts.length && scriptDuration > scriptParts.length * 30;
+        showNotice(error.message + (completed ? " 已完成的分部可在剧本中查看。" : ""), true);
+      }
+    } finally {
+      if (compilation === current) {
+        compilation = null;
+        renderComposer();
+      }
+    }
+  }
+
+  function partInput(input, plan, index, previousText) {
+    const start = plan.is30s ? index * 30 : 0;
+    const end = plan.is30s ? start + 30 : 15;
+    const lines = [input, "", "<本次输出分部>",
+      "Write only PART " + (index + 1) + " of " + plan.partsCount + " (" + start + "–" + end + "s total time)."];
+    const beats = beatSheet.value.trim();
+    if (plan.partsCount > 1 && beats) lines.push("", "<中文分部大纲>", beats);
+    if (previousText) {
+      const previous = splitSubParts(previousText).at(-1) || previousText;
+      const finalShot = Array.from(previous.matchAll(directorShotRe)).at(-1)?.[0].trim();
+      lines.push("", "<上一段结尾衔接锚点（00:15.000 → 本段 00:00.000 必须帧级承接）>",
+        "subject_definitions:", directorSection(previous, "subject_definitions:", "summary:"),
+        "retention_analysis:", directorSection(previous, "retention_analysis:", "detailed_description:"),
+        finalShot || "");
+    }
+    return lines.join("\n");
+  }
+
+  function compilePrompt() {
     if (compilation) {
       stopCompilation();
       showNotice("已停止生成分镜。");
@@ -2420,82 +2919,164 @@
     }
     if (compileButton.disabled) return;
     const preset = selectedPreset();
-    if (!lockedExcerpt && !storyContext?.text && !prompt.value.replace(anyMentionRe, "").trim() &&
-        !references.length && !storyContext?.preceding?.length) {
-      showNotice("请先输入画面描述、划选剧情片段或添加参考图。", true);
+    const plan = resolvePlanDuration(preset);
+    const canUseSetting = optFidelity.value === "improvise" && (composerCharacter().name || storyContext?.worldInfo || dialogueHistory.length);
+    if (!lockedExcerpt && !selectedDialogueIndexes.size && !storyContext?.text && !cleanRpText(manualPrompt()).replace(anyMentionRe, "").trim() &&
+        !references.length && !refVideos.length && !refAudios.length && !canUseSetting && !beatSheet.value.trim()) {
+      showNotice("请先选取对话、输入画面描述、划选剧情片段或添加参考图。", true);
       prompt.focus();
       return;
     }
-    const controller = new AbortController();
-    const current = {
-      controller,
-      timer: setTimeout(() => {
-        stopCompilation();
-        showNotice("AI 生成分镜超时（60 秒），请重试或切换独立快速模型。", true);
-      }, 60_000)
-    };
-    compilation = current;
-    renderComposer();
-    showNotice("");
-    try {
-      const cfg = await readChatSettings();
-      if (compilation !== current) return;
-      const endpoint = chatEndpoint(cfg.apiUrl);
-      if (!cfg.model) throw new Error("请先在 RP-Hub 设置中选择聊天模型，或填写独立分镜模型。");
-      const useFast = !cfg.isCustom && compileModel.value === "fast" && cfg.fastModel && cfg.fastModel !== cfg.model;
-      const temperature = optFidelity.value === "strict" ? 0.3 : 0.55;
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(cfg.apiKey ? { Authorization: "Bearer " + cfg.apiKey } : {}) },
-        credentials: "omit",
-        redirect: "follow",
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: useFast ? cfg.fastModel : cfg.model,
-          temperature,
-          stream: false,
-          messages: [
-            { role: "system", content: buildDirectorSystemPrompt() },
-            { role: "user", content: buildCompilationInput(preset) }
-          ]
-        })
-      }).catch(() => {
-        throw new Error("无法直连聊天 API（常见原因为目标接口未开启浏览器跨域 CORS），可在「独立分镜 API 设置」改填支持 CORS 的中转接口。");
-      });
-      if (response.status === 401 || response.status === 403) {
-        throw new Error(cfg.apiKey ? "聊天 API 拒绝访问，请检查 API 密钥和模型权限。" : "聊天 API 需要授权，请填写 API 密钥。");
+    const system = buildDirectorSystemPrompt(plan);
+    const input = buildCompilationInput(preset, plan);
+    const relay = plan.partsCount >= 2;
+    void runCompilation(async (model) => {
+      let stripped = 0;
+      for (let index = 0; index < plan.partsCount; index++) {
+        const progress = relay ? "正在生成 Part " + (index + 1) + " / " + plan.partsCount : "正在生成分镜";
+        const raw = await model(system, partInput(input, plan, index, index ? scriptParts[index - 1].text : ""), progress);
+        const result = sanitizeOutOfRangeMentions(raw);
+        stripped += result.stripped;
+        if (index === 0) {
+          const before = prompt.value;
+          if (plan.is30s) {
+            scriptDuration = plan.totalSec;
+            scriptParts = [{ text: result.text }];
+            loadPart(0, null);
+          } else {
+            prompt.value = result.text;
+            promptEdited();
+            lastCompiledText = prompt.value;
+            setSegmentSeconds(plan.is30s ? 30 : 15);
+          }
+          previousPrompt = { text: before };
+          renderComposer();
+        } else {
+          scriptParts.push({ text: result.text });
+          saveScriptDraft();
+          renderParts();
+        }
       }
-      if (!response.ok) throw new Error("聊天 API 请求失败（HTTP " + response.status + "）。");
-      const data = await response.json().catch(() => null);
-      if (compilation !== current) return;
-      if (data?.error) throw new Error("聊天 API 返回错误：" + (data.error.message || "请检查模型与密钥设置。"));
-      const rawText = cleanCompiledPrompt(data?.choices?.[0]?.message?.content);
-      const { text, stripped } = sanitizeOutOfRangeMentions(rawText);
-      if (!hasSceneDescription(text)) throw new Error("模型未返回可用的分镜提示词，请重试。");
-      previousPrompt = prompt.value;
-      lastCompiledText = text;
-      prompt.value = text;
-      resetDraftKey();
+      const label = relay ? "已生成 " + plan.partsCount + " 部分剧本" : "分镜已生成";
       showNotice(stripped > 0
-        ? "分镜已生成（已自动清理 " + stripped + " 个未添加的参考标签，请核对后生成）。"
-        : "忠实分镜已生成，确认无误即可点「生成视频」。");
-    } catch (error) {
-      if (compilation === current) showNotice(error.message, true);
-    } finally {
-      if (compilation === current) {
-        clearTimeout(current.timer);
-        compilation = null;
-        renderComposer();
-      }
+        ? label + "（已自动清理 " + stripped + " 个未添加的参考标签，请核对后生成）。"
+        : label + "，确认无误即可点「生成视频」。");
+    }, relay);
+  }
+
+  function regeneratePart(index) {
+    const preset = selectedPreset();
+    const partsCount = Math.max(scriptParts.length, Math.round((scriptDuration || 0) / 30));
+    const plan = { totalSec: scriptDuration || partsCount * 30, partsCount, is30s: true };
+    const system = buildDirectorSystemPrompt(plan);
+    const input = partInput(buildCompilationInput(preset, plan), plan, index, scriptParts[index - 1]?.text) +
+      "\n\n<当前分部剧本（重生成参考）>\n" + scriptParts[index].text;
+    void runCompilation(async (model) => {
+      const result = sanitizeOutOfRangeMentions(await model(system, input, "正在重生成 Part " + (index + 1)));
+      scriptParts[index] = { text: result.text };
+      if (activeSegment?.partIndex === index) {
+        loadPart(index, splitSubParts(result.text).length === 2 ? activeSegment.subPartIndex : null);
+      } else saveScriptDraft();
+      showNotice("Part " + (index + 1) + " 已重生成。");
+    });
+  }
+
+  function applyRefinement(text) {
+    prompt.value = text;
+    lastCompiledText = prompt.value;
+    resetDraftKey();
+    if (!activeSegment) return;
+    const { partIndex, subPartIndex } = activeSegment;
+    if (subPartIndex === null) {
+      scriptParts[partIndex] = { text: prompt.value };
+    } else {
+      const subs = splitSubParts(scriptParts[partIndex].text);
+      subs[subPartIndex] = prompt.value;
+      scriptParts[partIndex] = { text: subs.join("\n---------\n") };
     }
+    activeSegment.text = prompt.value.trim();
+    saveScriptDraft();
+  }
+
+  function refinePrompt(instruction) {
+    const text = prompt.value.trim();
+    if (!instruction || !isDirectorPrompt(text)) return;
+    const is30s = isWholePart(text);
+    const system = buildDirectorSystemPrompt({ is30s }) +
+      "\nApply the requested local edit in place, including dialogue rewording when requested in keep mode. Output the complete revised protocol. Preserve the Part and SUB-PART labels, six-section structure and unaffected timecodes and details.";
+    void runCompilation(async (model) => {
+      const result = sanitizeOutOfRangeMentions(await model(system, instruction + "\n\n" + text, "正在微调分镜"));
+      if (!isDirectorPrompt(result.text)) throw new Error("模型未返回可用的导演协议，请重试。");
+      previousPrompt = { text, refined: true };
+      applyRefinement(result.text);
+      showNotice("分镜已微调。");
+    });
   }
 
   compileButton.addEventListener("click", compilePrompt);
   undoCompile.addEventListener("click", () => {
     if (previousPrompt === null || undoCompile.disabled) return;
-    prompt.value = previousPrompt;
-    promptEdited();
+    const { text, refined } = previousPrompt;
+    if (refined) {
+      applyRefinement(text);
+      previousPrompt = null;
+    } else {
+      prompt.value = text;
+      promptEdited();
+    }
+    renderComposer();
     prompt.focus();
+  });
+  $("#refine-autofix").addEventListener("click", () => {
+    const text = prompt.value.trim();
+    const { issues } = directorLint(text, isWholePart(text));
+    if (issues.length) refinePrompt("仅修复这些体检项：\n" + issues.map((issue) => issue.message).join("\n"));
+  });
+  $("#refine-trim").addEventListener("click", () => refinePrompt("压缩重复描述至建议字数，保留关键视觉锚点、动作、对白与声景。"));
+  $("#refine-dialogue").addEventListener("click", () => refinePrompt("仅润色已有中文台词，使口语自然并符合镜头时长，保留原意与说话人。"));
+  $("#refine-apply").addEventListener("click", () => refinePrompt(refineInput.value.trim()));
+  refineInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      $("#refine-apply").click();
+    }
+  });
+
+  bibleText.addEventListener("change", saveBible);
+  $("#bible-clear").addEventListener("click", () => { bibleText.value = ""; saveBible(); });
+  $("#bible-extract").addEventListener("click", () => {
+    const character = composerCharacter();
+    const card = character.appearance || [character.description, character.personality, character.scenario].filter(Boolean).join("\n");
+    if (!card) { showNotice("当前角色没有可提炼的角色卡内容。", true); return; }
+    void runCompilation(async (model) => {
+      bibleText.value = await model(
+        "Distill this character card into a 300–500 character objective English visual profile. Use no bare names or fictional terms. Anchor build, realistic 7.5-head adult proportions where age-appropriate, facial features, hair, eyes, default wardrobe and voice timbre. Return only the profile.",
+        card, "正在提炼角色视觉档案");
+      saveBible();
+      showNotice("角色视觉档案已锁定。");
+    });
+  });
+  beatSheet.addEventListener("change", saveScriptDraft);
+  $("#gen-beats").addEventListener("click", () => {
+    const preset = selectedPreset();
+    const plan = resolvePlanDuration(preset);
+    const input = buildCompilationInput(preset, plan);
+    void runCompilation(async (model) => {
+      beatSheet.value = await model("写一份供导演核对的简洁中文分部大纲，共 " + plan.partsCount +
+        " 部分，每部分 30 秒。按顺序标明每部分的主要节拍、转场动作与可拍的伏笔及回收。只输出大纲。\n" +
+        directorFidelityRule(), input, "正在生成中文分部大纲");
+      saveScriptDraft();
+      showNotice("中文分部大纲已生成，可编辑后逐部展开。");
+    });
+  });
+  $("#parts-clear").addEventListener("click", () => {
+    scriptParts = [];
+    scriptDuration = 0;
+    activeSegment = null;
+    promptEdited();
+    saveScriptDraft();
+    renderParts();
+    renderLibrary();
   });
 
   // ---- 上传与提交任务 ----
@@ -2578,6 +3159,12 @@
       optSteps.focus();
       return;
     }
+    const charName = storyContext?.character?.name || currentCharacterName();
+    const series = activeSegment?.text === text ? {
+      charKey: draftCharKey, partIndex: activeSegment.partIndex, subPartIndex: activeSegment.subPartIndex,
+      hasSubParts: splitSubParts(scriptParts[activeSegment.partIndex].text).length === 2,
+      totalParts: Math.max(scriptParts.length, Math.round((scriptDuration || 0) / 30))
+    } : undefined;
     submitting = true;
     renderComposer();
     try {
@@ -2605,13 +3192,12 @@
       if (stepsValue !== null) payload.sampler_steps = stepsValue;
       if (refVideoRefs.length) payload.ref_videos = refVideoRefs;
       if (refAudioRefs.length) payload.ref_audios = refAudioRefs;
-      const charName = storyContext?.character?.name || currentCharacterName();
       const data = await post("/jobs", {
         ...payload,
         idempotencyKey: draftKey,
         ...(charName ? { characterName: charName } : {})
       });
-      updateJob(data, payload, charName);
+      updateJob(data, payload, charName, series);
       if (data.job.status === "done" && status?.r2Enabled) {
         void request("/jobs/" + data.job.id).then((result) => {
           if (!localJobs.has(data.job.id) || jobActions.has(data.job.id)) return;
@@ -2632,8 +3218,10 @@
     }
   });
 
-  function populateComposer(text, refs, preset, source, { context = null, avatar = null, userAvatar = null, excerpt = "", keepReferences = false } = {}) {
-    openDrawer("compose", source);
+  function populateComposer(text, refs, preset, source, {
+    context = null, anchorIndex = null, selectAnchor = false, avatar = null, userAvatar = null, excerpt = "", keepReferences = false
+  } = {}) {
+    openDrawer("compose", source, false);
     if (submitting) {
       showNotice("请等待当前任务提交完成。");
       return;
@@ -2644,17 +3232,29 @@
     clearExtraMedia();
     if (preset && presetChoices.some((item) => item.name === preset)) presetInput.value = preset;
     preferredPreset = preset || presetInput.value;
-    prompt.value = text || "";
-    promptEdited();
+    activeSegment = null;
     storyContext = context;
     lockedExcerpt = excerpt || "";
+    anchorMsgIndex = anchorIndex;
+    selectedDialogueIndexes.clear();
+    setDialoguePickerOpen(false);
+    loadDialogueHistory(anchorMsgIndex);
+    if (selectAnchor) {
+      const turn = dialogueHistory.find(({ index }) => index === anchorMsgIndex);
+      if (turn) {
+        selectedDialogueIndexes.add(turn.index);
+        storyContext.text = text = turn.content;
+        storyContext.speaker = turn.speaker;
+      }
+    }
+    prompt.value = text || "";
+    promptEdited();
     optionalAvatar = avatar;
     optionalUserAvatar = userAvatar;
-    includePrev.checked = false;
     focusNote.value = "";
     const limit = referenceLimit();
     references = keepReferences ? refs : refs.slice(0, limit);
-    renderComposer();
+    restoreCharacterDraft(!text);
     if (!keepReferences && refs.length > limit) showNotice("已添加至当前预设的图片上限。");
   }
 
@@ -2680,7 +3280,7 @@
     });
   }
 
-  async function captureVideoFrame(card, job, button) {
+  async function captureVideoFrame(card, job, button, nextSeg) {
     const video = card.querySelector("video");
     button.disabled = true;
     try {
@@ -2688,9 +3288,10 @@
       video.preload = "auto";
       if (!video.hasAttribute("src")) video.src = video.dataset.src;
       if (video.readyState < 2) await waitForVideo(video, "loadeddata");
-      if (video.currentTime <= 0.05 && Number.isFinite(video.duration) && video.duration > 0.25) {
+      const tailTime = Math.max(0, video.duration - 0.15);
+      if ((nextSeg || (video.currentTime <= 0.05 && video.duration > 0.25)) && Number.isFinite(tailTime) && tailTime !== video.currentTime) {
         const seeked = waitForVideo(video, "seeked");
-        video.currentTime = Math.max(0, video.duration - 0.15);
+        video.currentTime = tailTime;
         await seeked;
       }
       if (!video.videoWidth || !video.videoHeight) throw new Error("无法截取视频画面。");
@@ -2705,10 +3306,26 @@
       if (isSiteLocked()) return;
       if (submitting) { showNotice("请等待当前任务提交完成。"); return; }
       const objectUrl = URL.createObjectURL(file);
-      const context = job.characterName ? { character: { name: job.characterName } } : null;
-      populateComposer("@图片1 承接上一幕画面，", [{ file, url: objectUrl, objectUrl, name, role: "构图插图", label: "构图插图" }],
-        job.preset, button, { context, keepReferences: true });
-      showNotice("已截取视频画面作为 @图片1，可继续编写下一幕剧情。");
+      const context = nextSeg ? { character: { name: job.characterName, id: job.series.charKey } }
+        : job.characterName ? { character: { name: job.characterName } } : null;
+      const refs = [{ file, url: objectUrl, objectUrl, name, role: "构图插图", label: "构图插图" }];
+      let text = nextSeg?.text || "@图片1 承接上一幕画面，";
+      if (nextSeg) {
+        for (const uploaded of job.input?.images?.slice(1) || []) refs.push({ uploaded, role: "构图插图" });
+        if (!/@图片1(?!\d)/.test(text)) {
+          text = /^<Subject 1>/m.test(text)
+            ? text.replace(/^<Subject 1>[ \t]*:?[ \t]*/m, "<Subject 1> (@图片1): ")
+            : "Use @图片1 as the opening continuity frame.\n" + text;
+        }
+      }
+      populateComposer(text, refs, job.preset, button, { context, keepReferences: true });
+      if (nextSeg) {
+        refVideos = (job.input?.ref_videos || []).map((uploaded) => ({ uploaded, name: "上一段参考" }));
+        refAudios = (job.input?.ref_audios || []).map((uploaded) => ({ uploaded, name: "上一段参考" }));
+        loadPart(nextSeg.partIndex, nextSeg.subPartIndex, text);
+      }
+      showNotice(nextSeg ? "已用尾帧作为 @图片1 载入 " + nextSeg.label + "。" :
+        "已截取视频画面作为 @图片1，可继续编写下一幕剧情。");
     } catch (error) {
       showNotice(error.message, true);
     } finally {
@@ -2834,7 +3451,7 @@
     }
   }
 
-  function jobCard(job) {
+  function jobCard(job, hasNextSegment) {
     const card = element("article", "job");
     card.dataset.jobId = job.id;
     const heading = element("div", "job-heading");
@@ -2859,7 +3476,21 @@
     const stateClass = job.status === "failed" ? "state error" : (job.persisted || job.status === "done") ? "state ok" : "state";
     heading.append(meta, element("span", stateClass, stateText));
     card.append(heading);
-    if (job.prompt) card.append(element("p", "job-prompt", job.prompt));
+    if (job.prompt) {
+      const preview = element("p", "job-prompt", job.prompt);
+      card.append(preview);
+      if (job.prompt.length > 240) {
+        const toggle = element("button", "btn sm job-prompt-toggle", "展开全文");
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.addEventListener("click", () => {
+          const expanded = preview.classList.toggle("is-expanded");
+          toggle.textContent = expanded ? "收起" : "展开全文";
+          toggle.setAttribute("aria-expanded", String(expanded));
+        });
+        card.append(toggle);
+      }
+    }
     if (job.progress && active(job)) card.append(element("p", "hint", job.progress));
     if (job.error && job.status === "failed") card.append(element("p", "error-text", job.error));
     if (job.hasVideo) {
@@ -2887,10 +3518,11 @@
       card.append(video);
     }
     const actions = element("div", "row");
-    const actionButton = (label, cls, action) => {
+    const actionButton = (label, cls, action, name) => {
       const button = element("button", "btn sm " + cls, label);
       button.type = "button";
       button.disabled = jobActions.has(job.id);
+      if (name) button.dataset.action = name;
       button.addEventListener("click", () => action(button));
       actions.append(button);
     };
@@ -2903,6 +3535,11 @@
     }
     if (job.status === "done" && job.hasVideo) {
       actionButton("截帧续拍", "", (button) => captureVideoFrame(card, job, button));
+      if (hasNextSegment) actionButton("尾帧接拍下一段", "soft", (button) => {
+        const nextSeg = nextSeriesSegment(job);
+        if (nextSeg) void captureVideoFrame(card, job, button, nextSeg);
+        else renderLibrary();
+      }, "next-part");
       if (findUpscalePreset()) actionButton("超分", "", () => runJobAction(job, "upscale"));
     }
     if (active(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"));
@@ -2964,12 +3601,15 @@
       if (active(a) !== active(b)) return active(a) ? -1 : 1;
       return b.id - a.id;
     });
+    const drafts = sorted.some((job) => job.series) ? readCharacterMap(STORAGE_KEYS.drafts) : {};
     for (const job of sorted) {
       const label = allPresets.find((item) => item.name === job.preset)?.label;
-      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, findUpscalePreset()?.name, batchMode, batchDeleting]);
+      const hasNextSegment = job.status === "done" && job.hasVideo && Boolean(nextSeriesSegment(job, drafts));
+      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, findUpscalePreset()?.name,
+        batchMode, batchDeleting, hasNextSegment]);
       let item = rendered.get(job.id);
       if (!item || item.key !== key) {
-        const node = jobCard(job);
+        const node = jobCard(job, hasNextSegment);
         if (item) {
           if (position === item.node) position = node;
           const playing = item.node.querySelector("video");
@@ -3038,71 +3678,216 @@
     return cleanRpText(raw);
   }
 
-  function domPreceding(scope) {
-    const a = getAnchors();
-    const items = [];
-    const row = scope.closest(a.row);
-    for (const start of row && row !== scope ? [scope, row] : [scope]) {
-      for (let prev = start.previousElementSibling; prev && items.length < 2; prev = prev.previousElementSibling) {
-        const shell = prev.matches(a.msgShell) ? prev : prev.querySelector(a.msgShell);
-        if (!shell) continue;
-        const text = domStoryText(shell.querySelector(a.msgBubble) || shell).replace(/\s+/g, " ").slice(0, 420).trimEnd();
-        if (text) {
-          const isSelf = Boolean(shell.querySelector(".msg-bubble--self"));
-          items.unshift({ role: isSelf ? "user" : "assistant", speaker: isSelf ? "用户" : (currentCharacterName() || "角色"), text });
-        }
-      }
-    }
-    return items;
+  function messageIndex(scope, row, fallback) {
+    const index = Number(scope.closest(row)?.dataset.chatIndex ?? NaN);
+    return Number.isInteger(index) ? index : fallback;
   }
+
+  const dialogueImageSelector = ".generated-image-card img, .has-user-images img";
+
+  function messageImageRefs(scope, selector, thinking) {
+    const refs = new Map();
+    for (const image of scope.querySelectorAll(selector)) {
+      if (image.closest(thinking)) continue;
+      const role = image.closest(".generated-image-card") ? "构图插图" : "场景环境";
+      const ref = imageRef(image, role);
+      if (ref && (!refs.has(ref.url) || role === "构图插图")) refs.set(ref.url, ref);
+    }
+    return [...refs.values()];
+  }
+
+  function loadDialogueHistory(anchorIndex, beforeIndex = null, refreshLive = false) {
+    const api = window.RPHubExternal?.h3Context;
+    const history = api?.history?.(anchorIndex, 30, beforeIndex);
+    const liveChar = history?.character ?? currentCharacter();
+    const prevKey = String(storyContext?.character?.id || storyContext?.character?.uuid || storyContext?.character?.name || "").trim();
+    const nextKey = String(liveChar?.id || liveChar?.uuid || liveChar?.name || "").trim();
+    if (refreshLive && prevKey && nextKey && prevKey !== nextKey) {
+      selectedDialogueIndexes.clear();
+      anchorMsgIndex = null;
+      lockedExcerpt = "";
+      storyContext = null;
+    }
+    storyContext = {
+      ...storyContext,
+      character: refreshLive ? (liveChar ?? storyContext?.character) : (storyContext?.character ?? liveChar),
+      user: refreshLive ? (history?.user ?? api?.user?.() ?? storyContext?.user) : (storyContext?.user ?? history?.user ?? api?.user?.()),
+      worldInfo: history?.worldInfo ?? api?.worldInfo?.() ?? ""
+    };
+    const a = getAnchors();
+    const rows = Array.from(document.querySelectorAll(a.msgShell), (shell, index) => ({
+      shell, index: messageIndex(shell, a.row, index),
+      images: messageImageRefs(shell.closest(a.row) || shell, dialogueImageSelector, a.msgThinking)
+    }));
+    let turns;
+    if (history) {
+      const images = new Map(rows.map((row) => [row.index, row.images]));
+      turns = history.messages.map((turn) => ({ ...turn, content: cleanRpText(turn.content), images: images.get(turn.index) || [] }));
+      dialogueHasEarlier = history.hasEarlier;
+    } else {
+      const eligible = beforeIndex === null ? rows : rows.filter(({ index }) => index < beforeIndex);
+      const anchor = eligible.findIndex(({ index }) => index === anchorIndex);
+      const end = anchor < 0 ? eligible.length : Math.min(eligible.length, anchor + 8);
+      const start = Math.max(0, end - 30);
+      turns = eligible.slice(start, end).map(({ shell, index, images }) => {
+        const bubble = shell.querySelector(a.msgBubble) || shell;
+        const isSelf = Boolean(bubble.closest(".msg-bubble--self") || shell.querySelector(".msg-bubble--self"));
+        const speaker = isSelf ? storyContext.user?.name || "我" : storyContext.character?.name || "角色";
+        return { index, role: isSelf ? "user" : "assistant", isSelf, speaker, content: domStoryText(bubble), images };
+      });
+      dialogueHasEarlier = start > 0;
+    }
+    const merged = beforeIndex === null ? turns : [...turns, ...dialogueHistory];
+    dialogueHistory = [...new Map(merged.map((turn) => [turn.index, turn])).values()].sort((a, b) => a.index - b.index);
+    dialogueList.replaceChildren(...dialogueHistory.map(({ index, isSelf, speaker, content, images }) => {
+      const item = element("label", "dlg-item");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.dlgIndex = index;
+      item.append(checkbox, element("span", "state", "#" + index), element("span", "state", isSelf ? "我" : speaker));
+      if (images.length) item.append(element("span", "state", "含图"));
+      item.append(element("span", "dlg-preview", content));
+      return item;
+    }));
+    dialogueList.hidden = !dialogueHistory.length;
+  }
+
+  function formatDialogue({ speaker, content }) {
+    return "[" + (speaker || "剧情") + "] " + content;
+  }
+
+  function selectedDialogues() {
+    return dialogueHistory.filter(({ index }) => selectedDialogueIndexes.has(index));
+  }
+
+  function candidateDialogueImages(selected = selectedDialogues()) {
+    const seen = new Set(references.map(({ url }) => url));
+    return selected.flatMap(({ images }) => images).filter(({ url }) => !seen.has(url) && seen.add(url));
+  }
+
+  function currentDialogueIndex() {
+    return anchorMsgIndex ?? dialogueHistory.at(-1)?.index;
+  }
+
+  function previousDialogueIndex() {
+    const first = dialogueHistory.find(({ index }) => selectedDialogueIndexes.has(index))?.index ?? anchorMsgIndex;
+    return dialogueHistory.findLast(({ index }) => first !== null && index < first)?.index;
+  }
+
+  function renderDialoguePicker(busy) {
+    const selected = selectedDialogues();
+    const first = selected[0]?.index;
+    const last = selected.at(-1)?.index;
+    const chars = selected.reduce((sum, turn) => sum + turn.content.length, 0);
+    dialogueSummary.textContent = lockedExcerpt ? "已锁定划选片段（" + lockedExcerpt.length + " 字）" : selected.length
+      ? "剧情来源：已选 " + selected.length + " 条对话（#" + first + (last === first ? "" : "–#" + last) + " · " + chars.toLocaleString() + " 字）"
+      : "剧情来源：未选对话（可展开选取或直接设定推演）";
+    clearExcerptBtn.hidden = !lockedExcerpt;
+    clearExcerptBtn.disabled = busy;
+    $("#dlg-only-cur").disabled = busy || !dialogueHistory.some(({ index }) => index === currentDialogueIndex());
+    $("#dlg-add-prev").disabled = busy || previousDialogueIndex() === undefined;
+    $("#dlg-last-4").disabled = $("#dlg-last-6").disabled = busy || !dialogueHistory.length;
+    $("#dlg-clear").disabled = busy || (!selected.length && !lockedExcerpt);
+    $("#dlg-load-more").hidden = !dialogueHasEarlier;
+    $("#dlg-load-more").disabled = includeChar.disabled = includeWorld.disabled = busy;
+    for (const input of dialogueList.querySelectorAll("input")) {
+      input.checked = selectedDialogueIndexes.has(Number(input.dataset.dlgIndex));
+      input.disabled = busy;
+    }
+    const count = candidateDialogueImages(selected).length;
+    $("#dlg-images-bar").hidden = !count;
+    addDialogueImages.disabled = busy || references.length >= referenceLimit();
+    addDialogueImages.textContent = "+ 加入选中对话插图 (" + count + ")";
+  }
+
+  function setDialoguePickerOpen(open) {
+    dialoguePanel.hidden = !open;
+    dialogueToggle.setAttribute("aria-expanded", String(open));
+    dialogueToggle.textContent = open ? "收起" : "选对话";
+  }
+
+  function setDialogueSelection(indexes, replacement = "") {
+    selectedDialogueIndexes.clear();
+    for (const index of indexes) selectedDialogueIndexes.add(index);
+    if (lockedExcerpt && prompt.value.trim() === lockedExcerpt) {
+      prompt.value = replacement;
+      promptEdited();
+    }
+    lockedExcerpt = "";
+    renderComposer();
+  }
+
+  function selectCurrentDialogue() {
+    const current = dialogueHistory.find(({ index }) => index === currentDialogueIndex());
+    setDialogueSelection(current ? [current.index] : [], storyContext?.text || "");
+  }
+
+  dialogueToggle.addEventListener("click", () => setDialoguePickerOpen(dialoguePanel.hidden));
+  clearExcerptBtn.addEventListener("click", () => {
+    selectCurrentDialogue();
+    setDialoguePickerOpen(true);
+  });
+  $("#dlg-only-cur").addEventListener("click", selectCurrentDialogue);
+  $("#dlg-add-prev").addEventListener("click", () => {
+    const prev = previousDialogueIndex();
+    if (prev !== undefined) setDialogueSelection([...selectedDialogueIndexes, prev]);
+  });
+  for (const count of [4, 6]) {
+    $("#dlg-last-" + count).addEventListener("click", () => setDialogueSelection(dialogueHistory.slice(-count).map(({ index }) => index)));
+  }
+  $("#dlg-clear").addEventListener("click", () => setDialogueSelection([]));
+  $("#dlg-load-more").addEventListener("click", () => {
+    loadDialogueHistory(null, dialogueHistory[0].index);
+    renderComposer();
+  });
+  dialogueList.addEventListener("change", ({ target }) => {
+    const index = Number(target.dataset.dlgIndex);
+    const next = new Set(selectedDialogueIndexes);
+    if (target.checked) next.add(index);
+    else next.delete(index);
+    setDialogueSelection(next);
+  });
+  addDialogueImages.addEventListener("click", () => {
+    references.push(...candidateDialogueImages().slice(0, referenceLimit() - references.length));
+    resetDraftKey();
+    renderComposer();
+  });
 
   function messageInputs(source) {
     const a = getAnchors();
     const scope = messageScope(source);
     if (!scope) return { context: null, refs: [], avatar: null, userAvatar: null };
     const content = scope.querySelector(a.msgBubble) || scope;
-    const refs = new Map();
-    for (const image of content.querySelectorAll(".generated-image-card img, .has-user-images img, " + a.msgBody + " img")) {
-      if (image.closest(a.msgThinking)) continue;
-      const role = image.closest(".generated-image-card") ? "构图插图" : "场景环境";
-      const ref = imageRef(image, role);
-      if (ref && (!refs.has(ref.url) || role === "构图插图")) refs.set(ref.url, ref);
-    }
+    const refs = messageImageRefs(content, dialogueImageSelector + ", " + a.msgBody + " img", a.msgThinking);
 
     const domAvatar = Array.from(scope.querySelectorAll("img" + a.msgAvatar + ", " + a.msgAvatar + " img"))
       .filter((img) => !img.closest(a.msgThinking))
       .map((img) => imageRef(img, "人物外观")).find(Boolean) || null;
 
-    const row = scope.closest(a.row);
-    const msgIdx = row ? Number(row.dataset.chatIndex) : NaN;
-    let vueScene = null;
-    try {
-      const api = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Context : null;
-      if (api) vueScene = Number.isInteger(msgIdx) ? api.scene(msgIdx) : { character: api.character(), user: api.user(), current: null, preceding: [] };
-    } catch {}
+    const anchorIndex = messageIndex(scope, a.row, [...document.querySelectorAll(a.msgShell)].indexOf(scope));
+    const api = window.RPHubExternal?.h3Context;
+    const vueScene = api?.scene?.(anchorIndex);
+    const character = vueScene?.character ?? currentCharacter();
+    const user = vueScene?.user ?? api?.user?.();
 
-    const charAvatar = domAvatar || (vueScene?.character?.avatar ? normalizeImageUrl(vueScene.character.avatar, "人物外观") : null);
-    const userAvatar = vueScene?.user?.avatar ? normalizeImageUrl(vueScene.user.avatar, "人物外观") : null;
+    const charAvatar = domAvatar || normalizeImageUrl(character?.avatar, "人物外观");
+    const userAvatar = normalizeImageUrl(user?.avatar, "人物外观");
 
     const domIsSelf = Boolean(scope.querySelector(".msg-bubble--self"));
     const currentIsSelf = vueScene?.current ? Boolean(vueScene.current.isSelf) : domIsSelf;
     const text = vueScene?.current?.content ? cleanRpText(vueScene.current.content) : domStoryText(content);
-    const preceding = vueScene?.preceding?.length
-      ? vueScene.preceding.map((m) => ({ role: m.role, speaker: m.speaker, text: cleanRpText(m.content).slice(0, 420) })).filter((m) => m.text)
-      : domPreceding(scope);
-    const lastPrev = preceding.at(-1);
-    const prevUserTurn = (!currentIsSelf && lastPrev?.role === "user") ? lastPrev : null;
+    const preceding = vueScene?.preceding?.map((m) => ({ ...m, content: cleanRpText(m.content).slice(0, 420) })).filter((m) => m.content);
 
     return {
       context: {
         text,
-        speaker: vueScene?.current?.speaker || (currentIsSelf ? "用户" : (currentCharacterName() || "角色")),
-        character: vueScene?.character || null,
-        user: vueScene?.user || null,
-        preceding,
-        prevUserTurn
+        speaker: vueScene?.current?.speaker || (currentIsSelf ? user?.name || "我" : character?.name || "角色"),
+        character,
+        user,
+        preceding
       },
-      refs: Array.from(refs.values()),
+      anchorIndex: anchorIndex < 0 ? null : anchorIndex,
+      refs,
       avatar: charAvatar,
       userAvatar
     };
@@ -3158,9 +3943,11 @@
       event.stopPropagation();
       if (isSiteLocked()) return;
       if (kind === "msg") {
-        const { context, refs, avatar, userAvatar } = messageInputs(target);
+        const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(target);
         populateComposer(context?.text || "", refs.length || !avatar ? refs : [{ ...avatar }], "", button, {
           context,
+          anchorIndex,
+          selectAnchor: true,
           avatar,
           userAvatar
         });
@@ -3171,6 +3958,7 @@
         if (ref) {
           populateComposer("@图片1 ", [ref], "", button, {
             context: info.context,
+            anchorIndex: info.anchorIndex,
             avatar: info.avatar,
             userAvatar: info.userAvatar
           });
@@ -3199,10 +3987,11 @@
       event.preventDefault();
       event.stopPropagation();
       if (isSiteLocked()) return;
-      const { context, refs, avatar, userAvatar } = messageInputs(card);
+      const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(card);
       const autoRefs = refs.length ? refs : (avatar ? [{ ...avatar }] : []);
       populateComposer(promptText, autoRefs, "", openBtn, {
         context,
+        anchorIndex,
         avatar,
         userAvatar
       });
@@ -3350,7 +4139,7 @@
     btn.type = "button";
     btn.className = "magic-h3-selection-pill";
     btn.hidden = true;
-    btn.innerHTML = FILM_ICON_SVG + "<span>拍这段</span>";
+    btn.innerHTML = FILM_ICON_SVG + "<span>拍选中片段</span>";
     const holdSelection = (e) => {
       e.preventDefault();
       pillPointerActive = true;
@@ -3367,10 +4156,11 @@
       if (!snapshot || isSiteLocked()) return;
       const { text, anchorEl } = snapshot;
       try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
-      const { context, refs, avatar, userAvatar } = messageInputs(anchorEl);
+      const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(anchorEl);
       const autoRefs = refs.length ? refs : (avatar ? [{ ...avatar }] : []);
       populateComposer(text, autoRefs, "", anchorEl, {
         context,
+        anchorIndex,
         avatar,
         userAvatar,
         excerpt: text

@@ -131,9 +131,9 @@ end:<db>                → databaseEnd 标记
 ### H3 视频
 
 - 首页加载独立的 `h3-video.js`（v2.0），彻底移除悬浮球：侧边导航「H3 视频」与 DOM 锚点统一由 `rp-hub-v2.js` 治理并接受 `tests/author.mjs` 审计；Shadow DOM 抽屉跟随 `html[data-app-theme]` 与 `rphub-theme-change` 同步浅/深双主题，并在全站锁屏（`.rp-sync-lock`）期间禁止呼出；支持通过 `/#h3Image=...&h3Char=...`（纯前端 Fragment，不随代理发往上游源站，且解锁后自动续接）承接图库页直传参考图、创作台内直选 R2 角色图库、成片当前帧/尾帧 `<canvas>` 抽帧续拍，以及后台任务完成/失败轻量浮窗通知。
-- 支持双轨分镜：`rp-hub-v2.js` 暴露 `h3Preset` 对接 RP-Hub 原生「预设管理」（`H3 视频分镜` 默认关闭，开启后高光时输出 `h3video###...###` 原生卡片，主按钮先进工作台确认）；历史/划词兜底分镜经 `h3Context` 读取真实 Vue 角色/用户/对话上下文，并支持独立的自定义分镜 API 覆盖；高级折叠区按预设暴露时长、补帧（`interpolate`）、自定义分辨率、采样步数与音视频参考，若上游返回可用 `upscale` 预设则对成片显示一键超分。
+- 支持双轨分镜：`rp-hub-v2.js` 暴露 `h3Preset` 对接 RP-Hub 原生「预设管理」（`H3 视频分镜` 默认关闭，开启后高光时输出轻量 `h3video###...###` 原生卡片，主按钮先进工作台确认）以及 `h3Context`（含 `history()` / `worldInfo()` 读取实时多轮对话与世界书，无适配器时回退 DOM 扫描）；工作台 AI 编译器全量采用电影级实拍英文六区块导演协议（含 `<Subject N>` 与 `@图片N` 参考图融合、`<d>[Chinese]台词</d>`、15s 单段 / 30s `---------` 双段及 60–120s 逐 Part 接力与可选中文大纲），配套多对话选取器、按角色持久化的英文视觉档案（Subject Bible）、零成本镜头时间轴速览、确定性协议体检灯与自动修复、局部微调、剧本草稿持久化、成片「尾帧接拍下一段」及流式 SSE 编译；高级折叠区按预设暴露时长、补帧（`interpolate`）、自定义分辨率、采样步数与音视频参考，若上游返回可用 `upscale` 预设则对成片显示一键超分。
 - `/__h3/api/*` 与 `/__h3/media/*` 统一受 `H3_ACCESS_TOKEN || RP_SYNC_PASSWORD` 保护（支持 30 天 `__h3_auth` HttpOnly Cookie 静默衔接）。写请求严格校验同源或浏览器原生 `Sec-Fetch-Site: same-origin`。前端通过 `POST/DELETE /__h3/api/config` 提交自定义公网 HTTPS 接口地址与卡密，实时调 `/presets` 验真后仅写入当前浏览器 `__h3_base`/`__h3_card` HttpOnly Cookie（环境变量 `H3_BASE_URL`/`H3_CARD_CODE` 作兜底），`/presets` 具备 60s 内存缓存。
-- 复用 `RP_SYNC_R2`，键位于 `rp-h3/jobs/<id>/`（含 `video.mp4`、`poster.webp`、`meta.json`、`ctx.json`、`deleted`）。`/__h3/api/library` 单次 prefix 扫描同步过滤墓碑并统计 `totalVideoBytes`、`totalsTruncated` 与可用角色列表，支持游标分页（`cursor`/`limit`）、按 `character` 筛选与脱敏后的关键词 `q` 搜索；`POST /__h3/api/jobs/batch-delete` 支持每批 ≤12 条批量删除。
+- 复用 `RP_SYNC_R2`，键位于 `rp-h3/jobs/<id>/`（含 `video.mp4`、`poster.webp`、`meta.json`、`ctx.json`、`deleted`；`meta.json` 保存 ≤16,000 字符完整导演提示词，单对象读取上限 64 KiB）。`/__h3/api/library` 单次 prefix 扫描同步过滤墓碑并统计 `totalVideoBytes`、`totalsTruncated` 与可用角色列表，支持游标分页（`cursor`/`limit`）、按 `character` 筛选与脱敏后的关键词 `q` 搜索；`POST /__h3/api/jobs/batch-delete` 支持每批 ≤12 条批量删除。
 
 ## 5. 测试
 
