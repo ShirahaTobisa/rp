@@ -57,6 +57,7 @@
     function describeCard(card) { const row = card?.closest(ANCHORS.row); return row ? { messageIndex: Number(row.dataset.chatIndex), occurrenceIndex: [...row.querySelectorAll(ANCHORS.card)].indexOf(card) } : null; }
     // 产品决策：聊天只显示原图；缩略图仅用于图库，勿回退聊天缩略图方案。
     const deferred = new WeakMap();
+    const retryActions = new WeakMap();
     const imageObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
         for (const entry of entries) if (entry.isIntersecting) { const src = deferred.get(entry.target); if (src) entry.target.src = src; imageObserver.unobserve(entry.target); }
     }, { rootMargin: '300px' }) : null;
@@ -69,25 +70,31 @@
         const retry = card.querySelector('.magic-image-retry-btn');
         if (job.status === 'failed') {
             if (!retry) {
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'magic-image-retry-btn';
-                button.textContent = '原样重试';
-                button.addEventListener('click', event => {
+                const retryBtn = document.createElement('button');
+                retryBtn.type = 'button';
+                retryBtn.className = 'magic-image-retry-btn';
+                retryBtn.textContent = '原样重试';
+                retryBtn.addEventListener('click', event => {
                     event.preventDefault(); event.stopPropagation();
-                    if (!context(card)?.busy) load(card, card.dataset.imageRequest, false);
+                    const action = retryActions.get(card);
+                    if (action) action();
+                    else if (!context(card)?.busy) load(card, card.dataset.imageRequest, false);
                 });
-                card.append(button);
+                card.append(retryBtn);
             }
-        } else retry?.remove();
+        } else {
+            if (job.status === 'done') retryActions.delete(card);
+            retry?.remove();
+        }
         if (job.imageUrl) {
             const img = card.querySelector('img');
             if (img) { img.loading = 'lazy'; img.decoding = 'async'; if (imageObserver) { deferred.set(img, job.imageUrl); imageObserver.observe(img); } else img.src = job.imageUrl; }
         }
     }
-    function load(card, requestUrl = card.dataset.imageRequest, fresh = false) {
+    function load(card, requestUrl = card.dataset.imageRequest, fresh = false, onRetry = null) {
         const current = context(card), handler = hooks.get('image-request');
         if (!current || !handler || !requestUrl) return;
+        retryActions.set(card, onRetry || (() => { if (!context(card)?.busy) load(card, requestUrl, fresh); }));
         const url = new URL(requestUrl, location.href);
         if (!url.searchParams.get('token')) url.searchParams.set('token', current.imageGenKey);
         card.style.aspectRatio = { '横图': '1216/832', '方图': '1' }[url.searchParams.get('size')] || '832/1216';
@@ -419,6 +426,18 @@
         };
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
     }
+    async function runReroll(card, current, original, match, tags, href) {
+        const b = card.querySelector(ANCHORS.reroll);
+        if (b) b.disabled = true;
+        try {
+            const result = await load(card, href, true, () => {
+                const latestCtx = context(card);
+                if (latestCtx && !latestCtx.busy) void runReroll(card, current, original, match, tags, href);
+            });
+            const latest = context(card);
+            if (result?.status === 'done' && current.autoImageGen !== false && latest?.characterId === current.characterId && latest.storyScopeId === current.storyScopeId && latest.message === current.message && current.message.content === original) { current.message.content = original.slice(0, match.index) + 'image###' + tags.join(', ') + '###' + original.slice(match.index + match[0].length); chatSave(); }
+        } finally { if (b) b.disabled = false; }
+    }
     document.addEventListener('click', async event => {
         const b = event.target.closest?.(ANCHORS.reroll), card = b?.closest(ANCHORS.card), current = context(card);
         if (!b || !current || !hooks.has('image-request')) return;
@@ -431,11 +450,7 @@
         if (tags.length < 2) return;
         const i = Math.floor(Math.random() * (tags.length - 1)); [tags[i], tags[i + 1]] = [tags[i + 1], tags[i]];
         const url = new URL(card.dataset.imageRequest, location.href); url.searchParams.set('tag', tags.join(', '));
-        b.disabled = true;
-        try {
-            const result = await load(card, url.href, true), latest = context(card);
-            if (result?.status === 'done' && current.autoImageGen !== false && latest?.characterId === current.characterId && latest.storyScopeId === current.storyScopeId && latest.message === current.message && current.message.content === original) { current.message.content = original.slice(0, match.index) + 'image###' + tags.join(', ') + '###' + original.slice(match.index + match[0].length); chatSave(); }
-        } finally { b.disabled = false; }
+        await runReroll(card, current, original, match, tags, url.href);
     }, true);
     const H3_PRESET_NAME = 'H3 视频分镜';
     function summarizeCharacter(char) {

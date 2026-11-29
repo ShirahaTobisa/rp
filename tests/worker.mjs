@@ -110,6 +110,108 @@ const byChecksum = await (await post({ action: 'rollback', checksum: v4.manifest
 assert.equal(byChecksum.manifest.version, 7);
 assert.equal(byChecksum.manifest.checksum, v4.manifest.checksum);
 assert.equal(bucket.calls.list, listed + 1, 'rollback verifies larger pack sets via R2 list');
+// P2-2: 回滚响应丢失后带 checksum 重试保持幂等，不报 404 且不重复涨版本号。
+const retryRollback = await (await post({ action: 'rollback', version: 4, checksum: v4.manifest.checksum })).json();
+assert.equal(retryRollback.ok, true);
+assert.equal(retryRollback.rolledBack, true);
+assert.equal(retryRollback.manifest.version, 7);
+assert.equal(retryRollback.manifest.checksum, v4.manifest.checksum);
+assert.equal(retryRollback.reclaimed, 0);
+
+// P1-1: 历史写入失败不会留下已提交的根清单；并发提交不会把历史写丢。
+{
+    const raceBucket = new Bucket(), raceEnv = { RP_SYNC_PASSWORD: 'test-password', RP_SYNC_R2: raceBucket };
+    const racePost = body => worker.fetch(new Request('https://test.local/api/rp-sync', { method: 'POST', headers: { 'x-rp-sync-password': 'test-password' }, body: JSON.stringify(body) }), raceEnv, context());
+    const makePack = async text => {
+        const data = await C.compress(new TextEncoder().encode(text));
+        const p = { bucket: 'race-' + text, checksum: await C.hash(data), length: data.length, entries: 1 };
+        await raceBucket.put(packKey(p), data);
+        return p;
+    };
+    const [p1, p2, p3, p4] = await Promise.all(['r1', 'r2', 'r3', 'r4'].map(makePack));
+    const makeRoot = async (version, packs) => {
+        const m = { format: C.FORMAT, compression: 'gzip', version, updatedAt: Date.now() + version, packs, totalBytes: packs.reduce((s, p) => s + p.length, 0), entryCount: packs.length };
+        m.checksum = await C.hash(C.checksumSource(m));
+        return m;
+    };
+    assert.equal((await racePost({ action: 'commit', manifest: await makeRoot(1, [p1]) })).status, 200);
+    // 注入历史写入失败：ROOT 不能先提交。
+    const origPut = raceBucket.put.bind(raceBucket);
+    let failHistory = true;
+    raceBucket.put = async (key, value, opts) => {
+        if (failHistory && key.startsWith('rp-sync/v2/history/')) { failHistory = false; throw new Error('history put failed'); }
+        return origPut(key, value, opts);
+    };
+    const v2Manifest = await makeRoot(2, [p2]);
+    assert.equal((await racePost({ action: 'commit', manifest: v2Manifest })).status, 500);
+    assert.equal((await (await racePost({ action: 'status' })).json()).manifest.version, 1, 'failed history write leaves ROOT untouched');
+    assert.equal((await racePost({ action: 'commit', manifest: v2Manifest })).status, 200);
+    assert.deepEqual(historyVersions(await (await racePost({ action: 'status' })).json()), [1]);
+    assert.equal((await racePost({ action: 'commit', manifest: await makeRoot(3, [p3]) })).status, 200);
+
+    // P1-2: 淘汰 v1(p1) 的 v4 在删除 p1 前被暂停时，并发 v5 若试图复用 p1 必须被围栏拦截(409)，避免删掉活分片。
+    let pauseDelete, deletePaused = new Promise(resolve => { pauseDelete = resolve; });
+    let releaseDelete, deleteGate = new Promise(resolve => { releaseDelete = resolve; });
+    const origDelete = raceBucket.delete.bind(raceBucket);
+    raceBucket.delete = async keys => {
+        const listKeys = Array.isArray(keys) ? keys : [keys];
+        if (listKeys.includes(packKey(p1))) {
+            pauseDelete();
+            await deleteGate;
+        }
+        return origDelete(keys);
+    };
+    const v4Promise = racePost({ action: 'commit', manifest: await makeRoot(4, [p4]) });
+    await deletePaused;
+    const v5Reuse = await racePost({ action: 'commit', manifest: await makeRoot(5, [p1]) });
+    assert.equal(v5Reuse.status, 409, 'concurrent commit reusing a retiring pack is fenced with 409');
+    releaseDelete();
+    assert.equal((await v4Promise).status, 200);
+    assert.equal(raceBucket.objects.has(packKey(p1)), false, 'evicted pack p1 is deleted after v4 finishes');
+    // 围栏解除后重试 v5：现在应报缺包 409 { missing: [p1] }，补传后可安全提交且分片完整。
+    const v5Missing = await racePost({ action: 'commit', manifest: await makeRoot(5, [p1]) });
+    assert.equal(v5Missing.status, 409);
+    assert.deepEqual((await v5Missing.json()).missing, [p1.checksum]);
+    raceBucket.delete = origDelete;
+    raceBucket.put = origPut;
+}
+
+// P2-3: missingPacks 找齐即停，且超过 25 页列表上限时对少量剩余目标退回 head 而非无限翻页。
+{
+    assert.equal((await post({ action: 'rollback', version: 6 })).status, 200);
+    const origList = bucket.list.bind(bucket);
+    let pages = 0;
+    const targets = v4.manifest.packs;
+    bucket.list = async ({ prefix, cursor }) => {
+        if (prefix !== 'rp-sync/v2/packs/') return origList({ prefix, cursor });
+        pages++;
+        if (pages === 1) {
+            return { objects: targets.map(p => ({ key: packKey(p), size: p.length })), truncated: true, cursor: 'more-pages' };
+        }
+        throw new Error('should have stopped after finding all target packs on page 1');
+    };
+    try {
+        const fast = await post({ action: 'rollback', checksum: v4.manifest.checksum });
+        assert.equal(fast.status, 200);
+        assert.equal(pages, 1, 'missingPacks stops listing once all targets are matched');
+        assert.equal((await post({ action: 'rollback', version: 8 })).status, 200);
+        // 晚出现的目标在 25 页空列表后由 head 核实，不撞 50 子请求上限。
+        pages = 0;
+        const headsBefore = bucket.calls.head;
+        bucket.list = async ({ prefix, cursor }) => {
+            if (prefix !== 'rp-sync/v2/packs/') return origList({ prefix, cursor });
+            pages++;
+            return { objects: [], truncated: true, cursor: 'page-' + pages };
+        };
+        const capped = await post({ action: 'rollback', checksum: v4.manifest.checksum });
+        assert.equal(capped.status, 200);
+        assert.equal(pages, 25, 'missingPacks caps listing at 25 pages');
+        assert.equal(bucket.calls.head - headsBefore, targets.length, 'remaining <=12 packs verified via head');
+    } finally { bucket.list = origList; }
+}
+
+// P2-9: 未绑定 R2 时 /image/api/library 返回 404 而非 500。
+check((await worker.fetch(new Request('https://test.local/image/api/library', { headers: { 'x-rp-sync-password': 'test-password' } }), { RP_SYNC_PASSWORD: 'test-password' }, ctx)).status === 404, 'unbound R2 returns 404 for gallery library');
 
 check((await call('/api/rp-storage', {}, false)).status === 401, 'storage overview requires password');
 check((await call('/api/rp-storage', { method: 'POST' })).status === 405, 'storage overview is GET only');

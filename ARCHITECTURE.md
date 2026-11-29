@@ -55,8 +55,8 @@
 ### 3.1 布局与根清单
 
 ```
-rp-sync/v2/manifest.json        全量根清单（JSON，内含完整分片列表）
-rp-sync/v2/history.json         最近 2 个历史根清单（供回滚，清理分片时保留其引用块）
+rp-sync/v2/manifest.json        全量根清单（JSON，customMetadata.history 指向当前不可变历史文件，单次 CAS 原子发布）
+rp-sync/v2/history/<sha256>.json 不可变历史清单与回收围栏（保留最近 2 版，旧版 history.json 仅作只读兼容回退）
 rp-sync/v2/packs/<sha256>.bin   gzip 后内容寻址分片（customMetadata.entries = 记录数）
 ```
 
@@ -109,8 +109,8 @@ end:<db>                → databaseEnd 标记
 1. `RPHubExternal.flush()`（作者保存链路）→ `RPH_MAGIC_FLUSH_IMAGES`（图片记录落盘）→ 写屏障。
 2. buildSnapshot 增量准备；status 与准备并行不了的部分省略——准备完成后本地算根校验和。
 3. **无变化快速通道**（仅自动保存）：journal 已全部确认 + 未过 1 小时验证间隔 ⇒ 零网络直接 acknowledge。
-4. status 判等 ⇒ "已是最新"；若云端 `entryCount >= 50` 且本地为空（`<= 10`）或条目与字节均暴跌至云端 40% 以下，自动保存熔断拦截并引导恢复，手动上传须明确确认（或 `force: true`）后才放行；否则并发 6 路 PUT 缺失分片 → commit（写入前将旧清单归入 `history.json` 保留最近 2 版，版本单调 + 缺包 409 带回 missing 补传，最多 3 轮）。
-5. commit 响应带 `reclaimed`：>0 或距上次清扫满 1 天 ⇒ sweep 兜底（清中断上传的孤儿，1 小时宽限；跳过当前与 `history.json` 仍引用的分片）。
+4. status 判等 ⇒ "已是最新"；若云端 `entryCount >= 50` 且本地为空（`<= 10`）或条目与字节均暴跌至云端 40% 以下，自动保存熔断拦截并引导恢复，手动上传须明确确认（或 `force: true`）后才放行；否则并发 6 路 PUT 缺失分片 → commit（先写不可变历史与回收围栏再单次 CAS 发布根清单，保留最近 2 版；回收旧分片受围栏保护防并发复用误删，版本单调 + 缺包 409 带回 missing 补传，最多 3 轮；回滚支持带 `checksum` 幂等重试并在本地未恢复前暂停自动保存）。
+5. commit 响应带 `reclaimed`：>0 或距上次清扫满一天 ⇒ sweep 兜底（清中断上传的孤儿分片与过期未引用历史文件，1 小时宽限；跳过当前与历史仍引用的分片）。
 6. 本地分片缓存按新根修剪；acknowledge 水位。
 
 ### 3.5 多标签页与崩溃安全
@@ -130,10 +130,10 @@ end:<db>                → databaseEnd 标记
 
 ### H3 视频
 
-- 首页加载独立的 `h3-video.js`（v2.0），彻底移除悬浮球：侧边导航「H3 视频」与 DOM 锚点统一由 `rp-hub-v2.js` 治理并接受 `tests/author.mjs` 审计；Shadow DOM 抽屉跟随 `html[data-app-theme]` 与 `rphub-theme-change` 同步浅/深双主题，并在全站锁屏（`.rp-sync-lock`）期间禁止呼出；支持通过 `/?h3Image=...&h3Char=...` 承接图库页直传参考图、创作台内直选 R2 角色图库、成片当前帧/尾帧 `<canvas>` 抽帧续拍，以及后台任务完成/失败轻量浮窗通知。
+- 首页加载独立的 `h3-video.js`（v2.0），彻底移除悬浮球：侧边导航「H3 视频」与 DOM 锚点统一由 `rp-hub-v2.js` 治理并接受 `tests/author.mjs` 审计；Shadow DOM 抽屉跟随 `html[data-app-theme]` 与 `rphub-theme-change` 同步浅/深双主题，并在全站锁屏（`.rp-sync-lock`）期间禁止呼出；支持通过 `/#h3Image=...&h3Char=...`（纯前端 Fragment，不随代理发往上游源站，且解锁后自动续接）承接图库页直传参考图、创作台内直选 R2 角色图库、成片当前帧/尾帧 `<canvas>` 抽帧续拍，以及后台任务完成/失败轻量浮窗通知。
 - 支持双轨分镜：`rp-hub-v2.js` 暴露 `h3Preset` 对接 RP-Hub 原生「预设管理」（`H3 视频分镜` 默认关闭，开启后高光时输出 `h3video###...###` 原生卡片，主按钮先进工作台确认）；历史/划词兜底分镜经 `h3Context` 读取真实 Vue 角色/用户/对话上下文，并支持独立的自定义分镜 API 覆盖；高级折叠区按预设暴露时长、补帧（`interpolate`）、自定义分辨率、采样步数与音视频参考，若上游返回可用 `upscale` 预设则对成片显示一键超分。
 - `/__h3/api/*` 与 `/__h3/media/*` 统一受 `H3_ACCESS_TOKEN || RP_SYNC_PASSWORD` 保护（支持 30 天 `__h3_auth` HttpOnly Cookie 静默衔接）。写请求严格校验同源或浏览器原生 `Sec-Fetch-Site: same-origin`。前端通过 `POST/DELETE /__h3/api/config` 提交自定义公网 HTTPS 接口地址与卡密，实时调 `/presets` 验真后仅写入当前浏览器 `__h3_base`/`__h3_card` HttpOnly Cookie（环境变量 `H3_BASE_URL`/`H3_CARD_CODE` 作兜底），`/presets` 具备 60s 内存缓存。
-- 复用 `RP_SYNC_R2`，键位于 `rp-h3/jobs/<id>/`（含 `video.mp4`、`poster.webp`、`meta.json`、`ctx.json`、`deleted`）。`/__h3/api/library` 单次 prefix 扫描同步过滤墓碑并统计 `totalVideoBytes` 与可用角色列表，支持游标分页（`cursor`/`limit`）、按 `character` 筛选与关键词 `q` 搜索；`POST /__h3/api/jobs/batch-delete` 支持每批 ≤12 条批量删除。
+- 复用 `RP_SYNC_R2`，键位于 `rp-h3/jobs/<id>/`（含 `video.mp4`、`poster.webp`、`meta.json`、`ctx.json`、`deleted`）。`/__h3/api/library` 单次 prefix 扫描同步过滤墓碑并统计 `totalVideoBytes`、`totalsTruncated` 与可用角色列表，支持游标分页（`cursor`/`limit`）、按 `character` 筛选与脱敏后的关键词 `q` 搜索；`POST /__h3/api/jobs/batch-delete` 支持每批 ≤12 条批量删除。
 
 ## 5. 测试
 

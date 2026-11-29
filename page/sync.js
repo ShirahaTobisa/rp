@@ -3,6 +3,8 @@
     'use strict';
     const P = RPClient, C = RPCore, K = C.KEYS;
     const DB = 'RPHubSyncNext', VERSION = 1;
+    const ROLLBACK_PAUSED_KEY = 'rp_hub_sync_rollback_paused_v1';
+    const rollbackPaused = () => localStorage.getItem(ROLLBACK_PAUSED_KEY) === '1';
     let running = null, preparing = null, prepareTimer, autoTimer, activated = false, lastActive = performance.now(), remaining = 0;
     const ui = { busy: false, automatic: false, progress: 0, text: '请选择同步方向。' };
     const pause = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -194,6 +196,7 @@
         return deleted;
     }
     async function upload(automatic, options = {}) {
+        if (automatic && rollbackPaused()) throw C.fail('云端已回滚，已暂停自动保存；请从云端恢复或手动上传。', 409, { rollbackPaused: true });
         if (!window.RPHubExternal || RPHubExternal.version !== 2) throw C.fail('作者适配接口未就绪。');
         const flushed = await RPHubExternal.flush();
         if (flushed?.ok !== true) throw C.fail(flushed?.reason || '作者数据未确认保存。');
@@ -255,6 +258,7 @@
             const keysTx = db.transaction('packs', 'readonly'), keysRequest = keysTx.objectStore('packs').getAllKeys();
             const obsolete = (await P.txDone(keysTx, () => keysRequest.result)).filter(key => !active.has(key));
             if (obsolete.length) { const cleanup = db.transaction('packs', 'readwrite'); for (const key of obsolete) cleanup.objectStore('packs').delete(key); await P.txDone(cleanup); }
+            if (!automatic) localStorage.removeItem(ROLLBACK_PAUSED_KEY);
             if (cloudBlock && modalRoot.classList.contains('is-open')) void refreshCloud(true);
             return remote?.checksum === localRoot.checksum ? '已是最新' : '上传完成';
         } finally { db.close(); }
@@ -407,6 +411,7 @@
             tx.objectStore('state').put({ layout: 2, epoch: localStorage.getItem(K.epoch), epochs: {}, watermark: { databases: {}, intents: [] }, packs: [], totalBytes: 0, entryCount: 0, verifiedAt: Date.now(), committed: root.checksum, sweptAt: 0 }, 'snapshot');
             await P.txDone(tx);
             localStorage.removeItem(K.active);
+            localStorage.removeItem(ROLLBACK_PAUSED_KEY);
             return '恢复完成';
         } finally { db.close(); }
     }
@@ -428,7 +433,8 @@
                     if (kind === 'pull') return download();
                     if (kind === 'rebuild') { await buildSnapshot(true); return '本地索引已重建'; }
                     if (kind === 'rollback') {
-                        await post({ action: 'rollback', version: options.version });
+                        await post({ action: 'rollback', version: options.version, ...(options.checksum ? { checksum: options.checksum } : {}) });
+                        localStorage.setItem(ROLLBACK_PAUSED_KEY, '1');
                         return '云端已回滚到 v' + options.version;
                     }
                     return upload(automatic, options);
@@ -437,6 +443,7 @@
                 progress(100, result); lastResult(true);
                 if (kind === 'pull') location.replace('/');
                 if (kind === 'rollback') {
+                    syncAutoSaveUi();
                     await refreshCloud(true);
                     if (confirm(result + '，是否立即从云端恢复到本地？')) location.replace('/sync-restore');
                 }
@@ -473,7 +480,7 @@
         const now = performance.now(), elapsed = now - lastActive;
         if (document.visibilityState !== 'hidden' && elapsed >= 0 && elapsed < 35000 && !running) remaining -= elapsed;
         lastActive = now;
-        if (enabled() && remaining <= 0 && document.visibilityState !== 'hidden' && !running) operate('push', true).catch(() => {});
+        if (enabled() && !rollbackPaused() && remaining <= 0 && document.visibilityState !== 'hidden' && !running) operate('push', true).catch(() => {});
         syncAutoSaveUi();
         autoTimer = setTimeout(autoTick, 30000);
     }
@@ -1024,7 +1031,13 @@
         if (!autoSaveToggle) return;
         autoSaveToggle.checked = enabled();
         if (autoSaveMinutesInput.value === '' || document.activeElement !== autoSaveMinutesInput) autoSaveMinutesInput.value = minutes();
-        autoSaveStatus.textContent = running && ui.automatic ? '正在自动上传…' : enabled() ? ((remaining <= 0 ? '即将自动保存' : '约 ' + Math.max(1, Math.ceil(remaining / 60000)) + ' 分钟后自动保存') + (lastAutoSaveError ? '；上次失败：' + lastAutoSaveError : '')) : '自动保存已关闭';
+        autoSaveStatus.textContent = running && ui.automatic
+            ? '正在自动上传…'
+            : !enabled()
+                ? '自动保存已关闭'
+                : rollbackPaused()
+                    ? '云端已回滚，已暂停自动保存（恢复到本地或手动上传后恢复）'
+                    : ((remaining <= 0 ? '即将自动保存' : '约 ' + Math.max(1, Math.ceil(remaining / 60000)) + ' 分钟后自动保存') + (lastAutoSaveError ? '；上次失败：' + lastAutoSaveError : ''));
     }
     function snapshotText(m) {
         return 'v' + m.version + ' · ' + m.entryCount + ' 条 · ' + formatBytes(m.totalBytes) + ' · ' + new Date(m.updatedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -1055,7 +1068,7 @@
                 button.setAttribute('aria-label', '回滚到 v' + snapshot.version);
                 button.disabled = ui.busy;
                 button.addEventListener('click', () => {
-                    if (!running && confirm('确定将云端备份回滚到 v' + snapshot.version + ' 吗？')) operate('rollback', false, { version: snapshot.version }).catch(() => { /* 错误已显示在同步面板 */ });
+                    if (!running && confirm('确定将云端备份回滚到 v' + snapshot.version + ' 吗？')) operate('rollback', false, { version: snapshot.version, checksum: snapshot.checksum }).catch(() => { /* 错误已显示在同步面板 */ });
                 });
                 row.append(label, button);
                 history.append(row);
@@ -1142,7 +1155,7 @@
         rebuildButton.style.display = 'none';
         autoSaveToggle.checked = enabled();
         autoSaveMinutesInput.value = minutes();
-        autoSaveToggle.addEventListener('change', () => { localStorage.setItem('rp_hub_sync_auto_save_enabled_v1', autoSaveToggle.checked ? '1' : '0'); remaining = minutes() * 60000; syncAutoSaveUi(); });
+        autoSaveToggle.addEventListener('change', () => { localStorage.setItem('rp_hub_sync_auto_save_enabled_v1', autoSaveToggle.checked ? '1' : '0'); if (autoSaveToggle.checked) localStorage.removeItem(ROLLBACK_PAUSED_KEY); remaining = minutes() * 60000; syncAutoSaveUi(); });
         autoSaveMinutesInput.addEventListener('change', () => {
             const value = Number(autoSaveMinutesInput.value);
             if (!Number.isInteger(value) || value < 1 || value > 1440) { autoSaveMinutesInput.setAttribute('aria-invalid', 'true'); autoSaveMinutesInput.value = minutes(); return; }

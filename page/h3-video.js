@@ -386,13 +386,35 @@
     .filter-pill.active { background: var(--accent); border-color: transparent; color: var(--accent-text); }
     .lib-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; align-items: center; }
     #lib-search { grid-column: 1 / -1; }
-    .gallery-picker { display: grid; gap: 8px; }
-    .gallery-grid {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
-      gap: 6px; max-height: 250px; overflow: auto; padding: 3px;
+    .gallery-picker {
+      display: grid; gap: 8px; padding: 10px;
+      border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
     }
-    .gallery-grid button { padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); }
-    .gallery-grid img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+    .gallery-grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px; align-content: start; grid-auto-rows: max-content;
+      max-height: 320px; overflow-y: auto; padding: 2px;
+      -webkit-overflow-scrolling: touch;
+    }
+    @media (min-width: 640px) {
+      .gallery-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    .gallery-grid button {
+      position: relative; display: block; width: 100%; aspect-ratio: 3 / 4;
+      padding: 0; border: 1px solid var(--line); border-radius: 8px;
+      overflow: hidden; background: var(--surface-2);
+    }
+    .gallery-grid button.is-selected {
+      border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent);
+    }
+    .gallery-check {
+      position: absolute; top: 4px; right: 4px; min-width: 20px; height: 20px; padding: 0 5px;
+      border-radius: 999px; background: var(--accent); color: var(--accent-text);
+      font-size: 11px; font-weight: 750; display: grid; place-items: center;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.35);
+    }
+    .gallery-grid img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .gallery-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .h3-toast {
       position: fixed; z-index: 10000; right: 12px; bottom: 16px;
       display: flex; align-items: center; gap: 4px; max-width: calc(100vw - 24px);
@@ -631,10 +653,16 @@
                   <div class="row">
                     <button class="filter-pill" id="gallery-char" type="button">当前角色</button>
                     <button class="filter-pill" id="gallery-all" type="button">全部角色</button>
-                    <button class="btn sm" id="gallery-close" type="button">关闭图库</button>
+                    <button class="btn sm" id="gallery-refresh" type="button">刷新</button>
+                    <button class="btn sm" id="gallery-close" type="button">完成</button>
                   </div>
                   <p class="hint" id="gallery-status" role="status"></p>
                   <div class="gallery-grid" id="gallery-grid" hidden></div>
+                  <div class="gallery-pager" id="gallery-pager" hidden>
+                    <button class="btn sm" id="gallery-prev" type="button">上一页</button>
+                    <span class="hint" id="gallery-page-info"></span>
+                    <button class="btn sm" id="gallery-next" type="button">下一页</button>
+                  </div>
                 </div>
               </div>
 
@@ -824,13 +852,14 @@
   const h3TagRe = /h3video###([\s\S]+?)###/g;
   const active = (job) => job.status === "pending" || job.status === "running";
   const mediaPath = (id) => "/__h3/media/" + id;
-  const isSiteLocked = () => Boolean(document.querySelector(".rp-sync-lock:not(.is-leaving)"));
+  const isSiteLocked = () => Boolean(document?.querySelector?.(".rp-sync-lock:not(.is-leaving)"));
 
   const localJobs = new Map();
   const libraryJobs = new Map();
   const saveChecks = new Map();
   const rendered = new Map();
   const jobActions = new Set();
+  const pendingUpscales = new Map();
   const libraryDeletes = new Set();
   const libraryCharacters = new Set();
   const batchIds = new Set();
@@ -856,10 +885,13 @@
   let presetChoices = [];
   let preferredPreset = "";
   let references = [];
+  const GALLERY_PAGE_SIZE = 12;
   let galleryGroups = [];
   let galleryCurrent = "";
   let galleryForChar = false;
   let galleryLoading = false;
+  let galleryLoaded = false;
+  let galleryPage = 1;
   let refVideos = [];
   let refAudios = [];
   let storyContext = null;
@@ -878,6 +910,8 @@
   let lastTrigger = null;
   let toastTimer;
   let toastJobId;
+  let pendingGalleryHandoff = null;
+  let reopenHandoffAfterLock = false;
 
   const videoObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -1131,6 +1165,7 @@
         serverCardConfigured: Boolean(res.serverCardConfigured)
       };
       if (res.presets) applyPresets(res.presets, true);
+      pendingUpscales.clear();
       renderConnBox();
       renderComposer();
       showNotice("连接验证通过，已保存至当前浏览器。");
@@ -1162,6 +1197,7 @@
       presetChoices = [];
       presetInput.replaceChildren();
       try { localStorage.removeItem(STORAGE_KEYS.presetsCache); } catch {}
+      pendingUpscales.clear();
       renderConnBox();
       renderComposer();
       renderLibrary();
@@ -1199,6 +1235,7 @@
     unlockForm.hidden = !needsUnlock;
     $("#workspace").hidden = !status || needsUnlock;
     renderConnBox();
+    renderComposer();
     syncPresetToggleUi();
     if (needsUnlock) {
       dismissToast();
@@ -1536,8 +1573,9 @@
       for (const name of data.characters || []) if (name) libraryCharacters.add(name);
       const stats = $("#lib-stats");
       stats.hidden = !(data.totalCount > 0);
+      const lower = data.totalsTruncated ? "至少 " : "";
       stats.textContent = stats.hidden ? "" :
-        "已归档 " + data.totalCount + " 条成片 · 视频占用 " + ((data.totalVideoBytes || 0) / 1048576).toFixed(2) + " MB";
+        "已归档 " + lower + data.totalCount + " 条成片 · 视频占用 " + lower + ((data.totalVideoBytes || 0) / 1048576).toFixed(2) + " MB";
       if (!preserveDeepPages) {
         libraryLoadedPages = append ? Math.max(1, libraryLoadedPages) + 1 : 1;
         libraryHasMore = Boolean(data.hasMore);
@@ -1819,7 +1857,10 @@
     addAvatar.disabled = busy || references.length >= referenceLimit();
     addUserAvatar.hidden = !optionalUserAvatar || references.some((ref) => ref.url === optionalUserAvatar.url);
     addUserAvatar.disabled = busy || references.length >= referenceLimit();
-    pickGallery.disabled = busy || references.length >= referenceLimit();
+    const galleryAvailable = status?.r2Enabled !== false;
+    pickGallery.hidden = !galleryAvailable;
+    pickGallery.disabled = busy || !galleryAvailable;
+    if (!galleryAvailable && !galleryPicker.hidden) closeGallery();
 
     excerptBanner.hidden = !lockedExcerpt;
     if (lockedExcerpt) {
@@ -1871,6 +1912,7 @@
         });
         promptEdited();
         renderComposer();
+        if (!galleryPicker.hidden && galleryLoaded) renderGalleryPicker();
       });
       const figure = element("div", "ref");
       figure.append(image, roleBtn, remove);
@@ -1933,72 +1975,143 @@
     pickGallery.setAttribute("aria-expanded", "false");
   }
 
+  function normalizeGalleryChar(name) {
+    return String(name || "").normalize("NFKC").trim()
+      .replace(/[\\/:*?"<>|#%&{}$!`'@+=\s]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 96);
+  }
+
   function renderGalleryPicker() {
     const grid = $("#gallery-grid");
+    const pager = $("#gallery-pager");
     const groups = galleryForChar ? galleryGroups.filter((group) => group.name === galleryCurrent) : galleryGroups;
-    const tiles = groups.flatMap((group) => group.images.map((img) => {
+    const allItems = groups.flatMap((group) => group.images.map((img) => ({ groupName: group.name, img })));
+    const totalPages = Math.max(1, Math.ceil(allItems.length / GALLERY_PAGE_SIZE));
+    galleryPage = Math.min(Math.max(1, galleryPage), totalPages);
+    const start = (galleryPage - 1) * GALLERY_PAGE_SIZE;
+    const pageItems = allItems.slice(start, start + GALLERY_PAGE_SIZE);
+    const tiles = pageItems.map(({ groupName, img }) => {
       const ref = galleryReference(img.key);
-      const button = element("button");
+      const selectedIdx = references.findIndex((item) => item.url === ref.url);
+      const button = element("button", selectedIdx >= 0 ? "is-selected" : "");
       button.type = "button";
-      button.setAttribute("aria-label", "选用「" + group.name + "」的图片");
+      button.setAttribute("aria-pressed", String(selectedIdx >= 0));
+      button.setAttribute("aria-label", (selectedIdx >= 0 ? "取消选用「" : "选用「") + groupName + "」的图片");
       const thumb = element("img");
-      thumb.alt = group.name;
+      thumb.alt = groupName;
       thumb.loading = "lazy";
+      thumb.decoding = "async";
       thumb.onerror = () => {
         thumb.onerror = null;
         thumb.src = ref.url;
       };
       thumb.src = "/image/api/thumb?key=" + encodeURIComponent(img.key);
       button.append(thumb);
+      if (selectedIdx >= 0) button.append(element("span", "gallery-check", String(selectedIdx + 1)));
       button.addEventListener("click", () => {
         if (pickGallery.disabled) return;
+        const idx = references.findIndex((item) => item.url === ref.url);
+        if (idx >= 0) {
+          removeReferences(idx, 1);
+          renumberMentions("图片", idx, references.length);
+          promptEdited();
+          renderComposer();
+          renderGalleryPicker();
+          showNotice("");
+          return;
+        }
+        if (references.length >= referenceLimit()) {
+          showNotice("已达到当前预设的参考图上限（" + referenceLimit() + " 张）。", true);
+          return;
+        }
         references.push(ref);
-        closeGallery();
         resetDraftKey();
         renderComposer();
+        renderGalleryPicker();
         showNotice("");
       });
       return button;
-    }));
+    });
     grid.replaceChildren(...tiles);
     grid.hidden = !tiles.length;
-    $("#gallery-status").textContent = tiles.length ? "" : "暂无可选图片。";
+    pager.hidden = totalPages <= 1;
+    $("#gallery-page-info").textContent = "第 " + galleryPage + " / " + totalPages + " 页 · 共 " + allItems.length + " 张";
+    $("#gallery-prev").disabled = galleryPage <= 1;
+    $("#gallery-next").disabled = galleryPage >= totalPages;
+    $("#gallery-status").textContent = !allItems.length
+      ? "暂无可选图片。"
+      : totalPages > 1
+        ? "点图可连续多选或取消，选完点「完成」"
+        : "共 " + allItems.length + " 张（点图可连续多选或取消）";
     $("#gallery-char").disabled = !galleryCurrent || !galleryGroups.length;
     $("#gallery-all").disabled = !galleryGroups.length;
+    $("#gallery-refresh").disabled = galleryLoading;
     $("#gallery-char").classList.toggle("active", galleryForChar);
     $("#gallery-all").classList.toggle("active", !galleryForChar);
   }
 
-  pickGallery.addEventListener("click", async () => {
-    if (!galleryPicker.hidden) { closeGallery(); return; }
-    galleryPicker.hidden = false;
-    pickGallery.setAttribute("aria-expanded", "true");
+  async function loadGallery(force = false) {
+    if (status?.r2Enabled === false) {
+      galleryLoaded = false;
+      galleryGroups = [];
+      $("#gallery-grid").hidden = true;
+      $("#gallery-pager").hidden = true;
+      $("#gallery-char").disabled = $("#gallery-all").disabled = $("#gallery-refresh").disabled = true;
+      $("#gallery-status").textContent = "当前站点未启用 R2 图库";
+      return;
+    }
+    const nextChar = normalizeGalleryChar(storyContext?.character?.name || currentCharacterName());
+    const charChanged = nextChar !== galleryCurrent;
+    galleryCurrent = nextChar;
+    if (!force && galleryLoaded) {
+      if (charChanged) {
+        galleryForChar = galleryGroups.some((group) => group.name === galleryCurrent && group.images.length);
+        galleryPage = 1;
+      }
+      renderGalleryPicker();
+      return;
+    }
     if (galleryLoading) return;
     galleryLoading = true;
-    $("#gallery-char").disabled = $("#gallery-all").disabled = true;
+    $("#gallery-char").disabled = $("#gallery-all").disabled = $("#gallery-refresh").disabled = true;
     $("#gallery-grid").hidden = true;
+    $("#gallery-pager").hidden = true;
     $("#gallery-grid").replaceChildren();
     const hint = $("#gallery-status");
     hint.textContent = "正在加载图库…";
-    const character = storyContext?.character?.name || currentCharacterName();
-    galleryCurrent = character.normalize("NFKC").trim()
-      .replace(/[\\/:*?"<>|#%&{}$!`'@+=\s]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 96);
     try {
       const response = await fetch("/image/api/library", { headers: { "x-rp-sync-password": readSitePassword() } });
-      if (response.status === 404) { hint.textContent = "当前站点未启用 R2 图库"; return; }
+      if (response.status === 404) {
+        galleryLoaded = false;
+        galleryGroups = [];
+        hint.textContent = "当前站点未启用 R2 图库";
+        return;
+      }
       if (!response.ok) throw new Error("图库加载失败（HTTP " + response.status + "）");
-      galleryGroups = (await response.json()).characters;
+      galleryGroups = (await response.json()).characters || [];
+      galleryLoaded = true;
+      galleryPage = 1;
       galleryForChar = galleryGroups.some((group) => group.name === galleryCurrent && group.images.length);
       renderGalleryPicker();
     } catch (error) {
       hint.textContent = error.message;
     } finally {
       galleryLoading = false;
+      $("#gallery-refresh").disabled = false;
     }
+  }
+
+  pickGallery.addEventListener("click", () => {
+    if (!galleryPicker.hidden) { closeGallery(); return; }
+    galleryPicker.hidden = false;
+    pickGallery.setAttribute("aria-expanded", "true");
+    void loadGallery(false);
   });
+  $("#gallery-refresh").addEventListener("click", () => { void loadGallery(true); });
   $("#gallery-close").addEventListener("click", closeGallery);
-  $("#gallery-char").addEventListener("click", () => { galleryForChar = true; renderGalleryPicker(); });
-  $("#gallery-all").addEventListener("click", () => { galleryForChar = false; renderGalleryPicker(); });
+  $("#gallery-char").addEventListener("click", () => { galleryForChar = true; galleryPage = 1; $("#gallery-grid").scrollTop = 0; renderGalleryPicker(); });
+  $("#gallery-all").addEventListener("click", () => { galleryForChar = false; galleryPage = 1; $("#gallery-grid").scrollTop = 0; renderGalleryPicker(); });
+  $("#gallery-prev").addEventListener("click", () => { if (galleryPage > 1) { galleryPage--; $("#gallery-grid").scrollTop = 0; renderGalleryPicker(); } });
+  $("#gallery-next").addEventListener("click", () => { galleryPage++; $("#gallery-grid").scrollTop = 0; renderGalleryPicker(); });
 
   clearExcerptBtn.addEventListener("click", () => {
     lockedExcerpt = "";
@@ -2387,6 +2500,35 @@
 
   // ---- 上传与提交任务 ----
 
+  async function readBoundedBlob(response, maxBytes, tooLargeMessage, fallbackType = "") {
+    if (Number(response.headers.get("Content-Length")) > maxBytes) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error(tooLargeMessage);
+    }
+    const type = response.headers.get("Content-Type") || fallbackType;
+    if (!response.body?.getReader) {
+      const blob = await response.blob();
+      if (blob.size > maxBytes) throw new Error(tooLargeMessage);
+      return blob;
+    }
+    const reader = response.body.getReader();
+    const parts = [];
+    let size = 0;
+    try {
+      while (true) {
+        const part = await reader.read();
+        if (part.done) break;
+        size += part.value.byteLength;
+        if (size > maxBytes) throw new Error(tooLargeMessage);
+        parts.push(part.value);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    return new Blob(parts, type ? { type } : undefined);
+  }
+
   async function uploadAsset(item, kind = "image") {
     if (item.uploaded) return item.uploaded;
     let result;
@@ -2401,22 +2543,7 @@
           await image.body?.cancel();
           throw new Error("无法读取参考图，请确认图片已加载完成。");
         }
-        const reader = image.body.getReader();
-        const parts = [];
-        let size = 0;
-        try {
-          while (true) {
-            const part = await reader.read();
-            if (part.done) break;
-            size += part.value.byteLength;
-            if (size > MAX_BYTES.image) throw new Error("单张参考图最大为 20 MB。");
-            parts.push(part.value);
-          }
-        } finally {
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
-        }
-        file = new Blob(parts, { type: image.headers.get("Content-Type") });
+        file = await readBoundedBlob(image, MAX_BYTES.image, "单张参考图最大为 20 MB。");
       }
       const limit = MAX_BYTES[kind];
       if (!file || file.size > limit) throw new Error("参考素材超出大小限制（最大 " + Math.round(limit / 1048576) + " MB）。");
@@ -2595,6 +2722,7 @@
     libraryJobs.delete(id);
     saveChecks.delete(id);
     batchIds.delete(id);
+    pendingUpscales.delete(id);
   }
 
   function renderBatchBar() {
@@ -2665,14 +2793,32 @@
         showNotice("已删除。");
       } else if (action === "upscale") {
         const up = findUpscalePreset();
-        showNotice("正在上传成片以进行超分…");
-        const response = await fetch(mediaPath(job.id) + "?kind=video");
-        if (!response.ok) throw new Error("无法读取成片（HTTP " + response.status + "）");
-        if (Number(response.headers.get("Content-Length")) > MAX_BYTES.video) throw new Error("超分视频最大为 64 MB。");
-        const video = await uploadAsset({ file: await response.blob(), name: "video-" + job.id + ".mp4" }, "video");
-        const payload = { preset: up.name, video, prompt: job.prompt, characterName: job.characterName };
-        updateJob(await post("/jobs", payload), payload, job.characterName);
-        showNotice("超分任务已提交，正在后台生成。");
+        if (!up) throw new Error("当前没有可用的超分预设。");
+        let pending = pendingUpscales.get(job.id);
+        if (!pending || pending.preset !== up.name) {
+          pending = { preset: up.name, key: crypto.randomUUID(), video: null };
+          pendingUpscales.set(job.id, pending);
+        }
+        if (!pending.video) {
+          showNotice("正在上传成片以进行超分…");
+          const response = await fetch(mediaPath(job.id) + "?kind=video");
+          if (!response.ok) throw new Error("无法读取成片（HTTP " + response.status + "）");
+          const file = await readBoundedBlob(response, MAX_BYTES.video, "超分视频最大为 64 MB。", "video/mp4");
+          pending.video = await uploadAsset({ file, name: "video-" + job.id + ".mp4" }, "video");
+        }
+        const payload = { preset: up.name, video: pending.video, prompt: job.prompt, characterName: job.characterName };
+        try {
+          const created = await post("/jobs", { ...payload, idempotencyKey: pending.key });
+          pendingUpscales.delete(job.id);
+          updateJob(created, payload, job.characterName);
+          showNotice("超分任务已提交，正在后台生成。");
+        } catch (error) {
+          // 明确的 4xx 业务拒绝时释放缓存（如上传引用失效），网络/5xx/408/429 保留原引用与幂等键防重扣。
+          if (error?.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+            pendingUpscales.delete(job.id);
+          }
+          throw error;
+        }
       } else {
         const body = action === "persist" && job.characterName ? { characterName: job.characterName } : {};
         const data = await post("/jobs/" + job.id + "/" + action, body);
@@ -3310,6 +3456,7 @@
 
   scanDom(document.body);
   new MutationObserver((records) => {
+    if (!host.isConnected || !document?.documentElement) return;
     const a = getAnchors();
     const sel = a.msgBar + ", " + a.card;
     const bodiesToHydrate = new Set();
@@ -3350,25 +3497,61 @@
       hideSelectionPill();
       dismissToast();
       if (dialog.open) dialog.close();
+    } else if ((pendingGalleryHandoff || reopenHandoffAfterLock) && !isSiteLocked()) {
+      if (pendingGalleryHandoff) consumeGalleryHandoff();
+      else {
+        reopenHandoffAfterLock = false;
+        openDrawer("compose");
+      }
     }
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "src"] });
+
+  function parseGalleryHandoff() {
+    const url = new URL(location.href);
+    const hashParams = new URLSearchParams(url.hash.startsWith("#") ? url.hash.slice(1) : "");
+    const fromHash = hashParams.has("h3Image");
+    const params = fromHash ? hashParams : url.searchParams;
+    const imageKey = params.get("h3Image");
+    if (!imageKey?.startsWith("rp-images/characters/")) return null;
+    const name = params.get("h3Char") || "";
+    params.delete("h3Image");
+    params.delete("h3Char");
+    if (fromHash) {
+      const rest = params.toString();
+      url.hash = rest ? "#" + rest : "";
+    }
+    return { imageKey, name, cleanUrl: url };
+  }
+
+  function consumeGalleryHandoff() {
+    if (!pendingGalleryHandoff || isSiteLocked()) return;
+    const { imageKey, name, cleanUrl } = pendingGalleryHandoff;
+    pendingGalleryHandoff = null;
+    reopenHandoffAfterLock = true;
+    window.history.replaceState(window.history.state, "", cleanUrl);
+    populateComposer("@图片1 ", [galleryReference(imageKey)], null, null, {
+      context: name ? { character: { name } } : null,
+      keepReferences: true
+    });
+  }
+
+  dialog.addEventListener("close", () => {
+    if (!isSiteLocked()) reopenHandoffAfterLock = false;
+  });
+  window.addEventListener("hashchange", () => {
+    const next = parseGalleryHandoff();
+    if (next) {
+      pendingGalleryHandoff = next;
+      consumeGalleryHandoff();
+    }
+  });
 
   loadPrefs();
   loadCachedPresets();
   loadHistory();
   renderComposer();
   renderLibrary();
-  const handoff = new URL(location.href);
-  const imageKey = handoff.searchParams.get("h3Image");
-  if (!isSiteLocked() && imageKey?.startsWith("rp-images/characters/")) {
-    const name = handoff.searchParams.get("h3Char");
-    handoff.searchParams.delete("h3Image");
-    handoff.searchParams.delete("h3Char");
-    window.history.replaceState(window.history.state, "", handoff);
-    populateComposer("@图片1 ", [galleryReference(imageKey)], null, null, {
-      context: name ? { character: { name } } : null,
-      keepReferences: true
-    });
-  }
+  pendingGalleryHandoff = parseGalleryHandoff();
+  consumeGalleryHandoff();
   void refreshStatus();
 })();

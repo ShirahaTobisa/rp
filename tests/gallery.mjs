@@ -20,12 +20,13 @@ const html = await readFile(new URL('../page/gallery.html', import.meta.url), 'u
 const dom = new JSDOM(html, { url: 'https://test.local/image', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
 const w = dom.window;
 const requests = [];
-let storageUnavailable = false;
+let storageUnavailable = false, storageOverride = null;
 for (const name of ['IDBFactory', 'IDBDatabase', 'IDBObjectStore', 'IDBCursor', 'IDBTransaction', 'IDBKeyRange']) w[name] = idb[name];
 Object.assign(w, { indexedDB: new idb.IDBFactory(), TextEncoder, TextDecoder, AbortController, confirm: () => true, fetch: async (path, init) => {
     const request = new Request(new URL(path, 'https://test.local'), init);
     requests.push(request);
     if (storageUnavailable && new URL(request.url).pathname === '/api/rp-storage') return new Response(null, { status: 503 });
+    if (storageOverride && new URL(request.url).pathname === '/api/rp-storage') return Response.json(storageOverride);
     return worker.fetch(request, env, ctx);
 } });
 Object.defineProperty(w, 'crypto', { value: globalThis.crypto });
@@ -85,7 +86,7 @@ firstPhoto.click();
 await until(() => !$('viewer').classList.contains('hidden'), 'viewer open');
 check($('viewerCount').textContent === '1 / 5', 'viewer position');
 const original = new URL($('viewerImage').src);
-check($('sendToH3').getAttribute('href') === `/?h3Image=${encodeURIComponent(firstPhoto.dataset.key)}&h3Char=${encodeURIComponent('星野')}`, 'H3 link carries the original key and character');
+check($('sendToH3').getAttribute('href') === `/#h3Image=${encodeURIComponent(firstPhoto.dataset.key)}&h3Char=${encodeURIComponent('星野')}`, 'H3 link uses fragment handoff to keep image key out of upstream proxy query');
 let blob, download, revoked;
 w.URL.createObjectURL = value => { blob = value; return 'blob:original'; };
 w.URL.revokeObjectURL = url => { revoked = url; };
@@ -124,6 +125,16 @@ $('refresh').click();
 await until(() => w.document.querySelectorAll('.photo').length === 8, 'initial page renders 8 of 20 (desktop limit)');
 await until(() => $('storageStats').classList.contains('hidden'), 'storage stats hidden after a failed request');
 storageUnavailable = false;
+// P2-7: 当 /api/rp-storage 返回 truncated=true 时，图库容量条需对字节和占比标注下界「至少」。
+await until(() => !$('refresh').disabled, 'refresh enabled');
+storageOverride = {
+    ok: true, quotaBytes: 10 * 1024 ** 3, totalBytes: 1024 ** 3, totalHuman: '1.0 GB', percent: 10, warning: false, truncated: true,
+    breakdown: { sync: { bytes: 0, human: '0 B', count: 0 }, images: { bytes: 1024 ** 3, human: '1.0 GB', count: 1 }, videos: { bytes: 0, human: '0 B', count: 0 } }
+};
+$('refresh').click();
+await until(() => $('storageStats').textContent.includes('至少 1.0 GB') && $('storageStats').textContent.includes('至少 10%'), 'truncated gallery storage qualified as lower bound');
+await until(() => !$('refresh').disabled, 'refresh enabled after truncated storage check');
+storageOverride = null;
 for (let round = 0; round < 3 && w.document.querySelectorAll('.photo').length < 20; round++) {
     const more = w.document.querySelector('.album-more');
     if (!more) break;

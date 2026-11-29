@@ -36,7 +36,8 @@
         try {
             const s = await (await request('/api/rp-storage' + (fresh ? '?fresh=1' : ''))).json();
             if (refresh !== storageRefresh) return;
-            storageStats.textContent = `R2 总占用 ${s.totalHuman} / 10 GB（${s.percent}% · 同步 ${s.breakdown.sync.human} / 图片 ${s.breakdown.images.human} / 视频 ${s.breakdown.videos.human}）`;
+            const prefix = s.truncated ? '至少 ' : '';
+            storageStats.textContent = `R2 总占用 ${prefix}${s.totalHuman} / 10 GB（${prefix}${s.percent}% · 同步 ${s.breakdown.sync.human} / 图片 ${s.breakdown.images.human} / 视频 ${s.breakdown.videos.human}）`;
             storageStats.classList.toggle('is-warn', s.warning === true);
             storageStats.classList.remove('hidden');
         } catch (e) {
@@ -184,7 +185,7 @@
         const current = viewerList[viewerIndex];
         viewerImage.src = originalUrl(current.key);
         viewerTitle.textContent = current.characterName;
-        sendToH3.href = `/?h3Image=${encodeURIComponent(current.key)}&h3Char=${encodeURIComponent(current.characterName || '')}`;
+        sendToH3.href = `/#h3Image=${encodeURIComponent(current.key)}&h3Char=${encodeURIComponent(current.characterName || '')}`;
         viewerNotice.textContent = '';
         viewerCount.textContent = (index + 1) + ' / ' + sequence.length;
         viewer.classList.remove('hidden');

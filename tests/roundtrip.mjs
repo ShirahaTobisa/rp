@@ -126,6 +126,16 @@ assert.equal(calls, afterRestore, 'restore pre-writes committed so the first aut
     assert.ok(!cloudText.includes('"profile"'), 'clear 后云端不得再有已删键 profile');
     assert.ok(!cloudText.includes('"chat"'), 'clear 后云端不得再有已删键 chat');
     assert.ok(cloudText.includes('"rebuilt"'), 'clear 后新键必须上云');
+    // P2-1: 云端回滚后拒绝立即恢复到本地时，自动保存必须暂停，防止旧本地状态静默覆盖回滚结果；手动上传后解除暂停。
+    w3.confirm = () => false;
+    const statusBeforeRollback = await (await worker.fetch(new Request('https://test.local/api/rp-sync', { method: 'POST', headers: { 'x-rp-sync-password': 'roundtrip' }, body: JSON.stringify({ action: 'status' }) }), env, ctx)).json();
+    const targetSnap = statusBeforeRollback.history[0];
+    assert.ok(targetSnap, 'history has snapshot to rollback to');
+    await w3.RPSync.operate('rollback', false, { version: targetSnap.version, checksum: targetSnap.checksum });
+    assert.equal(w3.localStorage.getItem('rp_hub_sync_rollback_paused_v1'), '1', 'rollback pauses autosave');
+    await assert.rejects(w3.RPSync.operate('push', true), { status: 409, rollbackPaused: true });
+    await w3.RPSync.operate('push', false, { force: true });
+    assert.equal(w3.localStorage.getItem('rp_hub_sync_rollback_paused_v1'), null, 'explicit manual push clears rollback pause');
     appDb.close(); w3.close();
 }
 db.close(); w.close(); await ctx.drain();

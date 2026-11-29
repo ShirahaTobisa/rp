@@ -93,6 +93,7 @@ async function openAddon(t, {
   requireAuth = false,
   acceptPassphrase,
   cardConfigured = true,
+  r2Enabled = true,
   externalMock = null
 } = {}) {
   const dom = new JSDOM(html, { url, runScripts: "outside-only" });
@@ -133,7 +134,7 @@ async function openAddon(t, {
         baseUrl: activeBase,
         defaultBaseUrl: "https://h3.coolhs.com",
         serverCardConfigured: false,
-        r2Enabled: true,
+        r2Enabled,
         addonVersion: ADDON_VERSION
       });
     }
@@ -514,8 +515,27 @@ test("library totals exclude tombstones and search uses bounded metadata reads w
   assert.equal(heads.mock.callCount(), 0);
   assert.equal(lists.mock.callCount(), 6);
   assert.deepEqual(await get("", env), {
-    r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0, totalVideoBytes: 0, characters: []
+    r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0, totalVideoBytes: 0, totalsTruncated: false, characters: []
   });
+
+  // P1-4: q 搜索必须匹配脱敏后的文案，不能通过子串命中已隐藏密钥。
+  await bucket.put(r2MetaKey(39), JSON.stringify({ ...legacy, h3JobId: 39, prompt: "秘密雨夜 " + env.H3_CARD_CODE }));
+  assert.deepEqual((await get("?q=" + encodeURIComponent(env.H3_CARD_CODE.slice(2, 10)))).items, []);
+  const redactedMatch = await get("?q=" + encodeURIComponent("秘密雨夜"));
+  assert.deepEqual(redactedMatch.items.map((item) => item.h3JobId), [39]);
+  assert.equal(redactedMatch.items[0].prompt, "秘密雨夜 [已隐藏]");
+
+  // P2-8: R2 扫描达 10 页截断时返回 totalsTruncated: true。
+  const origList = bucket.list.bind(bucket);
+  bucket.list = async ({ cursor }) => ({
+    objects: [{ key: "rp-h3/jobs/1/meta.json", size: 10 }, { key: "rp-h3/jobs/1/video.mp4", size: 100 }],
+    truncated: true,
+    cursor: "p-" + (Number((cursor || "p-0").slice(2)) + 1)
+  });
+  try {
+    const truncatedPage = await get("?limit=1");
+    assert.equal(truncatedPage.totalsTruncated, true);
+  } finally { bucket.list = origList; }
 });
 
 test("batch deletion checks authorization and ID limits, dedupes, and removes R2 and upstream jobs", async (t) => {
@@ -1064,27 +1084,54 @@ test("gallery handoff opens the composer and picker uses the protected character
   assert.deepEqual(requests, ["site-gallery-secret"]);
   assert.equal($("#gallery-picker").hidden, false);
   assert.deepEqual([...ui.querySelectorAll("#gallery-grid img")].map((img) => img.alt), ["林晚"]);
+  // First image already preloaded from handoff shows selected badge "1".
+  assert.equal($("#gallery-grid button").classList.contains("is-selected"), true);
+  assert.equal($("#gallery-grid .gallery-check").textContent, "1");
   $("#gallery-all").click();
   const thumbs = ui.querySelectorAll("#gallery-grid img");
   assert.equal(thumbs.length, 2);
   assert.equal(new URL(thumbs[1].src).pathname, "/image/api/thumb");
   thumbs[1].dispatchEvent(new window.Event("error"));
   assert.equal(thumbs[1].src, imageUrl(secondKey));
+  // Multi-select keeps picker open and toggles selected badge cleanly.
   thumbs[1].closest("button").click();
-  assert.equal($("#gallery-picker").hidden, true);
+  assert.equal($("#gallery-picker").hidden, false);
   assert.deepEqual([...ui.querySelectorAll("#refs img")].map((img) => img.src), [imageUrl(firstKey), imageUrl(secondKey)]);
   assert.equal($("#refs .ref:last-child .ref-role").textContent, "图片2 · 构图插图");
+  // Clicking selected tile toggles it off, then clicking again adds it back.
+  ui.querySelectorAll("#gallery-grid button")[1].click();
+  assert.equal(ui.querySelectorAll("#refs img").length, 1);
+  ui.querySelectorAll("#gallery-grid button")[1].click();
+  assert.equal(ui.querySelectorAll("#refs img").length, 2);
+  $("#gallery-close").click();
+  assert.equal($("#gallery-picker").hidden, true);
 
-  groups = groups.slice(1);
+  // Reopening uses session cache (no extra fetch); clicking 刷新 re-fetches and supports 12/page pagination.
   $("#pick-gallery").click();
   await settleAddon();
+  assert.equal(requests.length, 1);
+  const extraImgs = Array.from({ length: 14 }, (_, i) => ({
+    key: "rp-images/characters/沈知夏/" + String(i).padStart(64, "b")
+  }));
+  groups = [{ name: "沈知夏", images: extraImgs }];
+  $("#gallery-refresh").click();
+  await settleAddon();
+  assert.equal(requests.length, 2);
   assert.equal($("#gallery-all").classList.contains("active"), true);
-  assert.equal($("#gallery-grid img").alt, "沈知夏");
-  $("#gallery-close").click();
+  assert.equal(ui.querySelectorAll("#gallery-grid img").length, 12);
+  assert.equal($("#gallery-pager").hidden, false);
+  assert.match($("#gallery-page-info").textContent, /第 1 \/ 2 页/);
+  $("#gallery-next").click();
+  assert.equal(ui.querySelectorAll("#gallery-grid img").length, 2);
+  assert.match($("#gallery-page-info").textContent, /第 2 \/ 2 页/);
+  $("#gallery-prev").click();
+  assert.equal(ui.querySelectorAll("#gallery-grid img").length, 12);
+
   groups = null;
-  $("#pick-gallery").click();
+  $("#gallery-refresh").click();
   await settleAddon();
   assert.equal($("#gallery-status").textContent, "当前站点未启用 R2 图库");
+  assert.equal($("#gallery-pager").hidden, true);
   $("#gallery-close").click();
 
   $("#prompt").value += "雨中相见。";
@@ -1179,7 +1226,11 @@ test("completed cards support tail and current frame capture and conditionally o
   await settleAddon();
   assert.equal(uploads[0].get("kind"), "video");
   assert.equal(uploads[0].get("file").size, bytes.length);
-  assert.deepEqual(jobs, [{ preset: up.name, video: "video-ref", prompt: archived.prompt, characterName: archived.characterName }]);
+  assert.equal(jobs.length, 1);
+  assert.equal(typeof jobs[0].idempotencyKey, "string");
+  assert.ok(jobs[0].idempotencyKey.length > 0);
+  assert.deepEqual({ preset: jobs[0].preset, video: jobs[0].video, prompt: jobs[0].prompt, characterName: jobs[0].characterName },
+    { preset: up.name, video: "video-ref", prompt: archived.prompt, characterName: archived.characterName });
   assert.match($('[data-job-id="43"]').textContent, /排队中/);
 });
 
@@ -1346,4 +1397,123 @@ test("library character and keyword filters, storage summary and chunked batch d
   assert.equal($("#lib-stats").hidden, true);
   assert.equal(window.localStorage.getItem("rph-h3-jobs-v1"), null);
   assert.deepEqual(JSON.parse(window.localStorage.getItem("rph-h3-jobs-v2")), []);
+});
+
+test("fragment handoff resumes after site unlock, unbound R2 hides gallery picker, and truncated archive totals show lower bound", async (t) => {
+  const firstKey = "rp-images/characters/林晚/" + "c".repeat(64);
+  const hash = "#h3Image=" + encodeURIComponent(firstKey) + "&h3Char=" + encodeURIComponent("林晚");
+  const { $, window, calls } = await openAddon(t, {
+    html: '<div class="rp-sync-lock"></div>',
+    url: origin + "/" + hash,
+    initialTab: null,
+    r2Enabled: false
+  });
+  // 锁屏期间不打开抽屉、不消费 handoff。
+  assert.equal($("dialog").open, false);
+  assert.equal(window.location.hash, hash);
+
+  // 解锁（移除锁屏或进入 is-leaving）后自动续接 handoff 并清空 hash。
+  window.document.querySelector(".rp-sync-lock").classList.add("is-leaving");
+  await new Promise((r) => setTimeout(r, 25));
+  await settleAddon();
+  assert.equal($("dialog").open, true);
+  assert.equal($("#prompt").value, "@图片1 ");
+  assert.equal($("#refs img").src, origin + "/image/api/image?key=" + encodeURIComponent(firstKey));
+  assert.equal(window.location.hash, "");
+
+  // P2-9: r2Enabled=false 时隐藏图库选图按钮且不请求 /image/api/library。
+  assert.equal($("#pick-gallery").hidden, true);
+  assert.equal(calls.some((call) => call.path === "/image/api/library"), false);
+
+  // P2-8: totalsTruncated=true 时片库统计标注下界「至少」。
+  const trunc = await openAddon(t, {
+    initialTab: "library",
+    setup(win) {
+      const fetch = win.fetch;
+      win.fetch = (url, init) => new URL(url, origin).pathname === api + "/library"
+        ? Promise.resolve(Response.json({ r2Enabled: true, items: [{ h3JobId: 9, preset: portrait.name, prompt: "p" }], totalCount: 5000, totalVideoBytes: 10485760, totalsTruncated: true, characters: [] }))
+        : fetch(url, init);
+    }
+  });
+  assert.equal(trunc.$("#lib-stats").textContent, "已归档 至少 5000 条成片 · 视频占用 至少 10.00 MB");
+});
+
+test("upscale enforces streaming 64 MiB limit without Content-Length and reuses upload + idempotencyKey across ambiguous retry", async (t) => {
+  const up = { name: "video_upscale", label: "超分", family: "upscale", inputKind: "video", available: true };
+  let uploadCount = 0;
+  const submitted = [];
+  let failOnce = true;
+  let oversizeMode = true;
+  let streamCancelled = false;
+  const { $, ui } = await openAddon(t, {
+    initialTab: "library",
+    setup(win) {
+      win.HTMLMediaElement.prototype.pause = () => {};
+      const fetch = win.fetch;
+      win.fetch = async (url, init = {}) => {
+        const path = new URL(url, origin).pathname;
+        if (path === api + "/presets") return Response.json({ presets: [portrait, up] });
+        if (path === api + "/library") {
+          return Response.json({ r2Enabled: true, items: [{ h3JobId: 42, preset: portrait.name, prompt: "雨夜", characterName: "林晚" }], totalCount: 1, totalVideoBytes: 100, totalsTruncated: false, characters: ["林晚"] });
+        }
+        if (path === mediaPath) {
+          if (oversizeMode) {
+            let sent = 0;
+            const stream = new ReadableStream({
+              pull(controller) {
+                sent += 33 * 1024 * 1024;
+                controller.enqueue(new Uint8Array(33 * 1024 * 1024));
+                if (sent > 100 * 1024 * 1024) controller.close();
+              },
+              cancel() { streamCancelled = true; }
+            });
+            return new Response(stream, { headers: { "Content-Type": "video/mp4" } });
+          }
+          return new Response(bytes, { headers: { "Content-Type": "video/mp4" } });
+        }
+        if (path === api + "/uploads") {
+          uploadCount++;
+          return Response.json({ ref: "upscale-video-ref-" + uploadCount });
+        }
+        if (path === api + "/jobs" && init.method === "POST") {
+          const body = JSON.parse(init.body);
+          submitted.push(body);
+          if (failOnce) {
+            failOnce = false;
+            return Response.json({ error: { code: "upstream_502", message: "上游超时" } }, { status: 502 });
+          }
+          return Response.json({ job: { id: 99, status: "pending", preset: up.name } });
+        }
+        return fetch(url, init);
+      };
+    }
+  });
+  const upscaleBtn = () => [...ui.querySelectorAll('[data-job-id="42"] button')].find((b) => b.textContent === "超分");
+  // 无 Content-Length 超 64 MiB 视频在流式读取时立刻中止，不上传。
+  upscaleBtn().click();
+  await settleAddon();
+  assert.equal(streamCancelled, true);
+  assert.equal(uploadCount, 0);
+  assert.match($("#notice").textContent, /超分视频最大为 64 MB/);
+
+  // 首次 POST /jobs 502 模糊失败后再次点击：复用已上传 video ref 和同一个 idempotencyKey。
+  oversizeMode = false;
+  upscaleBtn().click();
+  await settleAddon();
+  assert.equal(uploadCount, 1);
+  assert.equal(submitted.length, 1);
+  assert.match($("#notice").textContent, /上游超时/);
+
+  upscaleBtn().click();
+  await settleAddon();
+  assert.equal(uploadCount, 1, "retry reuses uploaded video without re-uploading");
+  assert.equal(submitted.length, 2);
+  assert.equal(submitted[1].idempotencyKey, submitted[0].idempotencyKey, "retry reuses same idempotencyKey");
+  assert.equal(submitted[1].video, "upscale-video-ref-1");
+
+  // 确认成功后再次超分使用新 key（并重新上传）。
+  upscaleBtn().click();
+  await settleAddon();
+  assert.equal(uploadCount, 2);
+  assert.notEqual(submitted[2].idempotencyKey, submitted[1].idempotencyKey);
 });

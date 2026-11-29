@@ -5,7 +5,9 @@ const AUTHOR_HEADER_TIMEOUT = 8000, AUTHOR_BODY_IDLE_TIMEOUT = 30000;
 const ROOT = 'rp-sync/v2/manifest.json';
 const PACKS = 'rp-sync/v2/packs/';
 const HISTORY = 'rp-sync/v2/history.json';
+const HISTORY_DIR = 'rp-sync/v2/history/';
 const MAX_HISTORY = 2;
+const RETIRE_GRACE_MS = 5 * 60 * 1000;
 const FORMAT = 'rp-sync-manifest-v2';
 const IMAGE = 'rp-images/characters/';
 const TOMBS = 'rp-images/_deleted/';
@@ -137,14 +139,30 @@ function normalizeManifest(m) {
 }
 async function current(bucket) {
     const object = await bucket.get(ROOT);
-    return object ? { root: normalizeManifest(await readJson(object)), etag: object.etag } : { root: null, etag: null };
+    if (!object) return { root: null, etag: null, historyKey: null, hasHistoryMeta: false };
+    const hasHistoryMeta = typeof object.customMetadata?.history === 'string';
+    const ref = hasHistoryMeta ? object.customMetadata.history : '';
+    const historyKey = /^[a-f0-9]{64}$/.test(ref) ? HISTORY_DIR + ref + '.json' : null;
+    return { root: normalizeManifest(await readJson(object)), etag: object.etag, historyKey, hasHistoryMeta };
 }
-async function readHistory(bucket) {
-    const object = await bucket.get(HISTORY);
-    if (!object) return [];
-    const value = await readJson(object, MAX_HISTORY * 1024 ** 2 + 64);
+async function readHistoryState(bucket, currentInfo = null) {
+    const info = currentInfo || await current(bucket);
+    if (!info.root) return { snapshots: [], retiring: [] };
+    let key;
+    if (info.hasHistoryMeta) {
+        if (!info.historyKey) return { snapshots: [], retiring: [] };
+        key = info.historyKey;
+    } else {
+        key = HISTORY;
+    }
+    const object = await bucket.get(key);
+    if (!object) return { snapshots: [], retiring: [] };
+    const value = await readJson(object, MAX_HISTORY * 1024 ** 2 + 262144);
     if (!Array.isArray(value?.snapshots)) throw failure('同步历史清单格式无效。', 409);
-    return value.snapshots.map(normalizeManifest);
+    const retiring = Array.isArray(value.retiring)
+        ? value.retiring.filter(item => item && typeof item.key === 'string' && item.key.startsWith(PACKS) && Number.isFinite(item.since)).map(item => ({ key: item.key, since: item.since }))
+        : [];
+    return { snapshots: value.snapshots.map(normalizeManifest), retiring };
 }
 function summarizeHistory(list) {
     return list.map(({ version, updatedAt, totalBytes, entryCount, checksum, packs }) => ({ version, updatedAt, totalBytes, entryCount, checksum, packCount: packs.length }));
@@ -156,6 +174,13 @@ function activePackKeys(root, historyList) {
     }
     return keys;
 }
+function assertNotRetiring(manifest, retiring) {
+    if (!retiring.length) return;
+    const fenced = new Set(retiring.map(item => item.key));
+    if (manifest.packs.some(p => fenced.has(PACKS + p.checksum + '.bin'))) {
+        throw failure('云端正在清理旧分片，请稍后重试。', 409);
+    }
+}
 async function list(bucket, prefix, cursor, limit = 1000) {
     const page = await bucket.list({ prefix, cursor: cursor || undefined, limit });
     if (page.truncated && (!page.cursor || page.cursor === cursor)) throw failure('存储列表无法继续，请重试。', 503);
@@ -165,31 +190,87 @@ async function remove(bucket, keys) {
     for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
 }
 async function missingPacks(bucket, packs) {
-    const stored = new Map();
+    if (!packs.length) return [];
+    const expected = new Map(packs.map(p => [p.checksum, p.length]));
+    const matched = new Set();
     if (packs.length <= 6) {
-        await pool(packs, 6, async p => { const head = await bucket.head(PACKS + p.checksum + '.bin'); if (head) stored.set(p.checksum, head); });
-    } else {
-        let cursor;
-        do {
-            const page = await list(bucket, PACKS, cursor);
-            for (const object of page.objects) stored.set(object.key.slice(PACKS.length, -4), object);
-            cursor = page.truncated ? page.cursor : null;
-        } while (cursor);
+        await pool(packs, 6, async p => {
+            const head = await bucket.head(PACKS + p.checksum + '.bin');
+            if (head?.size === p.length) matched.add(p.checksum);
+        });
+        return packs.filter(p => !matched.has(p.checksum)).map(p => p.checksum);
     }
-    return packs.filter(p => stored.get(p.checksum)?.size !== p.length).map(p => p.checksum);
+    let cursor;
+    for (let pageIndex = 0; pageIndex < 25; pageIndex++) {
+        const page = await list(bucket, PACKS, cursor);
+        for (const object of page.objects) {
+            const checksum = object.key.slice(PACKS.length, -4);
+            if (expected.get(checksum) === object.size) matched.add(checksum);
+        }
+        if (matched.size === expected.size) return [];
+        cursor = page.truncated ? page.cursor : null;
+        if (!cursor) break;
+    }
+    const remaining = packs.filter(p => !matched.has(p.checksum));
+    if (!cursor) return remaining.map(p => p.checksum);
+    // 免费版每请求 50 子请求上限：列表封顶 25 页，剩余少量未命中分片直接 head 核实。
+    if (remaining.length <= 12) {
+        await pool(remaining, 6, async p => {
+            const head = await bucket.head(PACKS + p.checksum + '.bin');
+            if (head?.size === p.length) matched.add(p.checksum);
+        });
+        return remaining.filter(p => !matched.has(p.checksum)).map(p => p.checksum);
+    }
+    throw failure('云端分片过多，请先清理孤儿分片后重试。', 503);
 }
-async function writeHistory(bucket, snapshots, env) {
-    await bucket.put(HISTORY, JSON.stringify({ snapshots }), { httpMetadata: { contentType: 'application/json' } });
-    state(env).storage = null;
+async function writeImmutableHistory(bucket, snapshots, retiring) {
+    if (!snapshots.length && !retiring.length) return '';
+    const serialized = JSON.stringify(retiring.length ? { snapshots, retiring } : { snapshots });
+    const ref = await hash(serialized);
+    await bucket.put(HISTORY_DIR + ref + '.json', serialized, {
+        onlyIf: { etagDoesNotMatch: '*' },
+        httpMetadata: { contentType: 'application/json' }
+    });
+    return ref;
 }
-async function replaceRoot(bucket, previous, root, prevHistory, nextHistory, env, saveHistory = true) {
-    const written = await bucket.put(ROOT, JSON.stringify(root), { onlyIf: previous.etag ? { etagMatches: previous.etag } : { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } });
+async function replaceRoot(bucket, previous, root, prevState, nextSnapshots, env) {
+    const now = Date.now();
+    const active = activePackKeys(root, nextSnapshots);
+    const prevRetiring = prevState.retiring || [];
+    const newlyEvicted = [...activePackKeys(previous.root, prevState.snapshots)].filter(key => !active.has(key));
+    const expiredRetiring = prevRetiring.filter(item => !active.has(item.key) && now - item.since >= RETIRE_GRACE_MS).map(item => item.key);
+    const toDelete = [...new Set([...newlyEvicted, ...expiredRetiring])];
+    const toDeleteSet = new Set(toDelete);
+    const stillPending = prevRetiring.filter(item => !active.has(item.key) && !toDeleteSet.has(item.key));
+    const fencedRetiring = [...stillPending, ...toDelete.map(key => ({ key, since: now }))];
+
+    // 先写不可变历史与回收围栏，再通过单次 CAS 把 ROOT 与其历史指针原子发布。
+    const fencedRef = await writeImmutableHistory(bucket, nextSnapshots, fencedRetiring);
+    const written = await bucket.put(ROOT, JSON.stringify(root), {
+        onlyIf: previous.etag ? { etagMatches: previous.etag } : { etagDoesNotMatch: '*' },
+        customMetadata: { history: fencedRef },
+        httpMetadata: { contentType: 'application/json' }
+    });
     if (!written) throw failure('云端版本已变化，请重新上传。', 409);
-    if (saveHistory) await writeHistory(bucket, nextHistory, env);
-    const active = activePackKeys(root, nextHistory);
-    const obsolete = [...activePackKeys(previous.root, prevHistory)].filter(key => !active.has(key));
+    state(env).storage = null;
+    if (!toDelete.length) return 0;
+
     let reclaimed = 0;
-    try { await remove(bucket, obsolete); } catch { reclaimed = obsolete.length; }
+    try {
+        await remove(bucket, toDelete);
+    } catch {
+        return toDelete.length;
+    }
+
+    // 物理删除完成后尝试 CAS 解除围栏；若并发提交已推进 ROOT（其受围栏约束必不引用待删分片），交由后续清理解除。
+    try {
+        const clearRef = await writeImmutableHistory(bucket, nextSnapshots, stillPending);
+        await bucket.put(ROOT, JSON.stringify(root), {
+            onlyIf: { etagMatches: written.etag },
+            customMetadata: { history: clearRef },
+            httpMetadata: { contentType: 'application/json' }
+        });
+    } catch { /* 分片已删且围栏仍在，交由下一次提交或 sweep 收尾 */ }
     state(env).storage = null;
     return reclaimed;
 }
@@ -197,30 +278,48 @@ async function commit(bucket, incoming, env) {
     const root = normalizeManifest(incoming);
     if (await hash(manifestSource(root)) !== root.checksum) throw failure('同步清单校验失败。', 409);
     const previous = await current(bucket);
-    if (previous.root?.checksum === root.checksum) return json({ ok: true, committed: true, manifest: previous.root, reclaimed: 0, history: summarizeHistory(await readHistory(bucket)) });
+    if (previous.root?.checksum === root.checksum) return json({ ok: true, committed: true, manifest: previous.root, reclaimed: 0, history: summarizeHistory((await readHistoryState(bucket, previous)).snapshots) });
     if (previous.root && root.version !== previous.root.version + 1 || !previous.root && root.version !== 1) throw failure('云端版本已变化，请重新上传。', 409, { currentVersion: previous.root?.version || 0 });
+    const prevState = previous.root ? await readHistoryState(bucket, previous) : { snapshots: [], retiring: [] };
+    assertNotRetiring(root, prevState.retiring);
     // 已提交且元数据相同的不可变包不必重新 list；只核实本次新增包。
     const known = new Map((previous.root?.packs || []).map(p => [p.checksum, p]));
     const changed = root.packs.filter(p => { const old = known.get(p.checksum); return !old || old.length !== p.length || old.entries !== p.entries; });
     const missing = await missingPacks(bucket, changed);
     if (missing.length) throw failure('云端缺少分片，请补传。', 409, { missing });
-    const prevHistory = previous.root ? await readHistory(bucket) : [];
-    const nextHistory = previous.root ? [previous.root, ...prevHistory.filter(h => h.checksum !== previous.root.checksum)].slice(0, MAX_HISTORY) : prevHistory;
-    const reclaimed = await replaceRoot(bucket, previous, root, prevHistory, nextHistory, env, Boolean(previous.root));
+    const nextHistory = previous.root ? [previous.root, ...prevState.snapshots.filter(h => h.checksum !== previous.root.checksum)].slice(0, MAX_HISTORY) : [];
+    const reclaimed = await replaceRoot(bucket, previous, root, prevState, nextHistory, env);
     return json({ ok: true, committed: true, manifest: root, reclaimed, history: summarizeHistory(nextHistory) });
 }
 async function rollback(bucket, { version, checksum }, env) {
-    if (version !== undefined ? !Number.isSafeInteger(version) || version < 1 : typeof checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(checksum)) throw failure('历史版本或校验码无效。');
-    const previous = await current(bucket), prevHistory = await readHistory(bucket);
-    const target = prevHistory.find(h => version === undefined ? h.checksum === checksum.toLowerCase() : h.version === version);
-    if (!target) throw failure('未找到对应的历史版本。', 404);
+    const hasVersion = version !== undefined;
+    const hasChecksum = checksum !== undefined;
+    if ((!hasVersion && !hasChecksum) ||
+        (hasVersion && (!Number.isSafeInteger(version) || version < 1)) ||
+        (hasChecksum && (typeof checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(checksum)))) {
+        throw failure('历史版本或校验码无效。');
+    }
+    const expectedChecksum = hasChecksum ? checksum.toLowerCase() : null;
+    const previous = await current(bucket);
+    const prevState = await readHistoryState(bucket, previous);
+    const prevHistory = prevState.snapshots;
+    const target = prevHistory.find(h => hasVersion
+        ? h.version === version && (!expectedChecksum || h.checksum === expectedChecksum)
+        : h.checksum === expectedChecksum);
+    if (!target) {
+        if (expectedChecksum && previous.root?.checksum === expectedChecksum) {
+            return json({ ok: true, rolledBack: true, manifest: previous.root, history: summarizeHistory(prevHistory), reclaimed: 0 });
+        }
+        throw failure('未找到对应的历史版本。', 404);
+    }
+    assertNotRetiring(target, prevState.retiring);
     const missing = await missingPacks(bucket, target.packs);
     if (missing.length) throw failure('该历史版本缺少分片，无法回滚。', 409, { missing });
     const restoredRoot = { ...target, version: (previous.root?.version || 0) + 1, updatedAt: Date.now() };
     const nextHistory = prevHistory.filter(h => h.checksum !== target.checksum && h.checksum !== previous.root?.checksum);
     if (previous.root && previous.root.checksum !== target.checksum) nextHistory.unshift(previous.root);
     nextHistory.splice(MAX_HISTORY);
-    const reclaimed = await replaceRoot(bucket, previous, restoredRoot, prevHistory, nextHistory, env, true);
+    const reclaimed = await replaceRoot(bucket, previous, restoredRoot, prevState, nextHistory, env);
     return json({ ok: true, rolledBack: true, manifest: restoredRoot, history: summarizeHistory(nextHistory), reclaimed });
 }
 async function sync(request, env, ctx, url) {
@@ -231,17 +330,40 @@ async function sync(request, env, ctx, url) {
         if (!authorized(request, env)) throw failure('Sync password required.', 401);
         const bucket = env.RP_SYNC_R2;
         if (body?.action === 'status') {
-            const [{ root }, history] = await Promise.all([current(bucket), readHistory(bucket)]);
-            return json({ ok: true, manifest: root, history: summarizeHistory(history) });
+            const previous = await current(bucket);
+            const { snapshots } = await readHistoryState(bucket, previous);
+            return json({ ok: true, manifest: previous.root, history: summarizeHistory(snapshots) });
         }
         if (body?.action === 'commit') return commit(bucket, body.manifest, env);
         if (body?.action === 'rollback') return rollback(bucket, body, env);
         if (body?.action === 'sweep') {
-            const [{ root }, history] = await Promise.all([current(bucket), readHistory(bucket)]);
-            const referenced = activePackKeys(root, history);
+            const previous = await current(bucket);
+            const prevState = await readHistoryState(bucket, previous);
+            const referenced = activePackKeys(previous.root, prevState.snapshots);
+            const now = Date.now();
+            const expiredRetiring = prevState.retiring.filter(item => !referenced.has(item.key) && now - item.since >= RETIRE_GRACE_MS);
+            if (expiredRetiring.length) {
+                await remove(bucket, expiredRetiring.map(item => item.key));
+                const expiredKeys = new Set(expiredRetiring.map(item => item.key));
+                const keepRetiring = prevState.retiring.filter(item => !expiredKeys.has(item.key));
+                const clearRef = await writeImmutableHistory(bucket, prevState.snapshots, keepRetiring);
+                await bucket.put(ROOT, JSON.stringify(previous.root), {
+                    onlyIf: { etagMatches: previous.etag },
+                    customMetadata: { history: clearRef },
+                    httpMetadata: { contentType: 'application/json' }
+                });
+                state(env).storage = null;
+            }
             const page = await list(bucket, PACKS, body.cursor);
-            const keys = page.objects.filter(p => !referenced.has(p.key) && new Date(p.uploaded).getTime() < Date.now() - 3600000).map(p => p.key);
+            const keys = page.objects.filter(p => !referenced.has(p.key) && new Date(p.uploaded).getTime() < now - 3600000).map(p => p.key);
             await remove(bucket, keys);
+            if (!body.cursor) {
+                const histPage = await list(bucket, HISTORY_DIR, undefined, 100);
+                const staleHistory = histPage.objects
+                    .filter(o => o.key !== previous.historyKey && new Date(o.uploaded).getTime() < now - 3600000)
+                    .map(o => o.key);
+                if (staleHistory.length) await remove(bucket, staleHistory);
+            }
             if (keys.length) state(env).storage = null;
             return json({ ok: true, deleted: keys.length, cursor: page.truncated ? page.cursor : null });
         }
@@ -354,15 +476,21 @@ async function images(request, env, ctx, url) {
     // 生效（v2 同语义）；只有管理端点（library/delete/thumb 上传）要求密码。
     if (url.pathname === '/image/api/image') {
         if (!['GET', 'HEAD'].includes(request.method)) throw failure('Method not allowed.', 405);
+        if (!bucket) return new Response(null, { status: 404 });
         return imageRead(request, bucket, url.searchParams.get('key'));
     }
     if (url.pathname === '/image/api/thumb') {
-        if (request.method === 'GET' || request.method === 'HEAD') return imageRead(request, bucket, url.searchParams.get('key'), true);
+        if (request.method === 'GET' || request.method === 'HEAD') {
+            if (!bucket) return new Response(null, { status: 404 });
+            return imageRead(request, bucket, url.searchParams.get('key'), true);
+        }
         if (!authorized(request, env)) throw failure('Sync password required.', 401);
+        if (!bucket) throw failure('当前站点未启用 R2 图库。', 404);
         return thumb(request, env, url.searchParams.get('key'));
     }
     if (url.pathname.startsWith('/image/api/')) {
         if (!authorized(request, env)) throw failure('Sync password required.', 401);
+        if (!bucket) throw failure('当前站点未启用 R2 图库。', 404);
         if (url.pathname === '/image/api/library') {
             // 全量分组清单（v2 形状）：一次渲染整页，无分页错峰。
             // 墓碑只 list 一次建集合，内存过滤替代逐对象 head。
@@ -1565,10 +1693,11 @@ async function listH3Library(bucket, options = {}) {
     const afterCursor = Number.isSafeInteger(options.cursor) && options.cursor > 0 ? options.cursor : null;
     const characterFilter = cleanH3Character(options.character || '');
     const q = String(options.q || '').trim().toLowerCase();
+    const mask = typeof options.redact === 'function' ? options.redact : value => value;
     const metaIds = new Set();
     const deletedIds = new Set();
     const videoSizes = new Map();
-    let listCursor;
+    let listCursor, totalsTruncated = false;
     for (let page = 0; page < 10; page++) {
         const listed = await list(bucket, H3_JOBS, listCursor, 1000);
         for (const object of listed.objects) {
@@ -1580,8 +1709,9 @@ async function listH3Library(bucket, options = {}) {
             else if (match[2] === 'video.mp4') videoSizes.set(id, object.size);
             else if (object.size) metaIds.add(id);
         }
-        if (!listed.truncated || !listed.cursor) break;
+        if (!listed.truncated || !listed.cursor) { listCursor = null; break; }
         listCursor = listed.cursor;
+        if (page === 9) totalsTruncated = true;
     }
     const allIds = [...metaIds].filter(id => !deletedIds.has(id)).sort((a, b) => b - a);
     const totalVideoBytes = allIds.reduce((sum, id) => sum + (videoSizes.get(id) || 0), 0);
@@ -1604,7 +1734,7 @@ async function listH3Library(bucket, options = {}) {
                 lastScannedId = batch[i];
                 const meta = metas[i];
                 if (!meta || characterFilter && cleanH3Character(meta.characterName) !== characterFilter) continue;
-                if (q && ![meta.prompt, meta.characterName].some(value => String(value || '').toLowerCase().includes(q))) continue;
+                if (q && ![meta.prompt, meta.characterName].some(value => mask(String(value || '')).toLowerCase().includes(q))) continue;
                 items.push(meta);
                 if (items.length >= limit) break;
             }
@@ -1615,6 +1745,7 @@ async function listH3Library(bucket, options = {}) {
         items: items.map(meta => ({ ...meta, videoBytes: videoSizes.get(meta.h3JobId) ?? meta.videoBytes ?? null })),
         totalCount: allIds.length,
         totalVideoBytes,
+        totalsTruncated,
         characters: [...new Set(items.map(meta => cleanH3Character(meta.characterName)).filter(Boolean))].sort(),
         hasMore,
         nextCursor: hasMore ? lastScannedId : null
@@ -2081,7 +2212,7 @@ async function h3(request, env, ctx, url) {
             }, 200, cookies);
         }
         if (method === 'GET' && path === '/__h3/api/library') {
-            if (!bucket) return reply({ r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0, totalVideoBytes: 0, characters: [] });
+            if (!bucket) return reply({ r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0, totalVideoBytes: 0, totalsTruncated: false, characters: [] });
             const rawLimit = Number(url.searchParams.get('limit') || 20);
             const rawCursor = Number(url.searchParams.get('cursor') || 0);
             const character = url.searchParams.get('character') || '';
@@ -2089,7 +2220,8 @@ async function h3(request, env, ctx, url) {
                 limit: Number.isSafeInteger(rawLimit) && rawLimit > 0 ? rawLimit : 20,
                 cursor: Number.isSafeInteger(rawCursor) && rawCursor > 0 ? rawCursor : null,
                 character,
-                q: url.searchParams.get('q') || ''
+                q: url.searchParams.get('q') || '',
+                redact
             });
             return reply({ r2Enabled: true, ...page });
         }
