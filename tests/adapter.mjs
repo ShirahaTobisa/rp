@@ -107,7 +107,7 @@ worldInfo.value = [
 assert.equal(h3.worldInfo('HARBOR to the sea'), 'Permanent rule\nFoggy pier\nFishing boats\nGeneral lore');
 assert.equal(h3.worldInfo(), 'Permanent rule\nGeneral lore\nRoyal court\nFoggy pier\nFishing boats');
 worldInfo.value = Array.from('abcdef', letter => ({ content: letter.repeat(430) }));
-assert.equal(h3.worldInfo('harbor'), ['a', 'b', 'c', 'd'].map(letter => letter.repeat(400)).join('\n') + '\n' + 'e'.repeat(396));
+assert.equal(h3.worldInfo('harbor'), Array.from('abcdef', letter => letter.repeat(430)).join('\n'));
 
 assert.equal(h3.presets(), null);
 assert.equal(h3.presetList(), null);
@@ -125,7 +125,7 @@ assert.deepEqual(structuredClone(h3.presetList()), [
 ]);
 assert.equal(h3.presets(), '[Style] Film grain.\n\nUnlabelled.');
 presets.value = [{ content: 'a'.repeat(6500) }];
-assert.equal(h3.presets(), 'a'.repeat(6000));
+assert.equal(h3.presets(), 'a'.repeat(6500));
 
 chatHistory.value = [
     { content: 'Oldest' },

@@ -593,15 +593,16 @@ test("B01/B04/B12/B23/B24 use selected context, override portrait, and debug the
   assert.equal(window.localStorage.getItem(customKey), null);
 });
 
-test("B01 selects individual RP-Hub presets and caps their combined compiler input at 6,000 characters", async (t) => {
-  const legacy = "Legacy preset context";
+test("B01 selects individual RP-Hub presets and preserves full combined presets and worldbook without silent truncation", async (t) => {
+  const legacy = "L".repeat(7200);
+  const longWorld = "世".repeat(2600);
   let items = [
     { key: "lighting", name: "灯光", enabled: true, content: "傍晚柔光" },
     { key: "wardrobe", name: "服装", enabled: true, content: "沿用白衬衫" },
-    { key: "camera", name: "运镜", enabled: false, content: "C".repeat(6100) }
+    { key: "camera", name: "运镜", enabled: false, content: "C".repeat(6500) }
   ];
   const { $, window, calls } = await openAddon(t, {
-    externalMock: { h3Context: { presetList: () => items, presets: () => legacy } },
+    externalMock: { h3Context: { presetList: () => items, presets: () => legacy, worldInfo: () => longWorld } },
     fetchChat: () => chatReply("镜头推向灯塔。")
   });
   const selected = () => JSON.parse(window.localStorage.getItem("rph-h3-compile-prefs-v2")).selectedPresets;
@@ -626,9 +627,11 @@ test("B01 selects individual RP-Hub presets and caps their combined compiler inp
   check("camera").click();
   assert.deepEqual(selected(), ["wardrobe", "camera"]);
   const input = await compile();
+  const worldSection = input.match(/<世界观与设定摘要>\n([\s\S]*?)\n\n</)[1];
+  assert.equal(worldSection, longWorld);
   const supplemental = input.match(/<RP-Hub 启用预设补充>\n([\s\S]*?)\n\n</)[1];
-  assert.equal(supplemental, "[服装] 沿用白衬衫\n\n[运镜] " + "C".repeat(6000 - "[服装] 沿用白衬衫\n\n[运镜] ".length));
-  assert.doesNotMatch(input, /傍晚柔光|Legacy preset context/);
+  assert.equal(supplemental, "[服装] 沿用白衬衫\n\n[运镜] " + "C".repeat(6500));
+  assert.doesNotMatch(input, /傍晚柔光|L{10}/);
 
   $("#rp-presets-all").click();
   assert.deepEqual(selected(), ["lighting", "wardrobe", "camera"]);
@@ -638,9 +641,9 @@ test("B01 selects individual RP-Hub presets and caps their combined compiler inp
   $("#rp-presets-enabled").click();
   assert.equal(selected(), null);
   items[2].enabled = true;
-  assert.match(await compile(), /\[运镜\] C+/);
+  assert.ok((await compile()).includes("[运镜] " + "C".repeat(6500)));
   items = null;
-  assert.match(await compile(), /<RP-Hub 启用预设补充>\nLegacy preset context/);
+  assert.ok((await compile()).includes("<RP-Hub 启用预设补充>\n" + legacy));
   assert.equal($("#rp-presets-summary").textContent, "当前未能读取到 RP-Hub 预设列表");
   assert.doesNotMatch($("#debug-meta").textContent, /RP-Hub 启用预设不可用/);
   $("#ctx-include-presets").click();
@@ -2465,7 +2468,11 @@ test("B15/B16 recompose recovers a local job and the known specs of a legacy R2 
   assert.deepEqual(videoInput, {
     preset: landscape.name, prompt: originalPrompt, images: ["uploaded-asset"], seconds: 15,
     width: 1280, height: 720, interpolate: false, sampler_steps: 28,
-    ref_videos: ["uploaded-asset"], ref_audios: ["uploaded-asset"]
+    ref_videos: ["uploaded-asset"], ref_audios: ["uploaded-asset"],
+    imageRoles: ["场景环境"],
+    imageMeta: [{ role: "场景环境", label: "场景环境", url: "https://images.example/hat.png" }],
+    refVideoNames: ["motion.mp4"],
+    refAudioNames: ["voice.mp3"]
   });
   const recompose = (id) => [...ui.querySelectorAll('[data-job-id="' + id + '"] button')]
     .find((button) => button.textContent === "再来一条").click();
@@ -2769,4 +2776,289 @@ test("upscale enforces streaming 64 MiB limit without Content-Length and reuses 
   await settleAddon();
   assert.equal(uploadCount, 2);
   assert.notEqual(submitted[2].idempotencyKey, submitted[1].idempotencyKey);
+});
+
+test("Issue 1: plot illustrations and character three-view auto-load coexist without conflict or avatar shadowing", async (t) => {
+  const character = { id: "lin-wan", name: "林晚", avatar: "https://images.example/avatar.png" };
+  const frontKey = "rp-images/characters/林晚/front";
+  const faceKey = "rp-images/characters/林晚/face";
+  const frontUrl = origin + "/image/api/image?key=" + encodeURIComponent(frontKey);
+  const faceUrl = origin + "/image/api/image?key=" + encodeURIComponent(faceKey);
+  const plotUrl = "https://images.example/plot-scene.png";
+  const savedProfiles = JSON.stringify({
+    [character.id]: {
+      v: 1, bible: "", autoLoad: true, defaultVariantId: "default",
+      variants: [{
+        id: "default", name: "默认形态",
+        slots: { front: { key: frontKey, url: frontUrl }, side: null, back: null, face: { key: faceKey, url: faceUrl }, prop: null }
+      }]
+    }
+  });
+  let maxImages = 7;
+  const avatarHtml = '<img class="msg-avatar" src="https://images.example/avatar.png">';
+  const html =
+    message('<div class="markdown-body">雨夜码头。<div class="generated-image-card"><img src="' + plotUrl + '"></div></div>', { avatar: avatarHtml, className: "centered-message-shell msg-plot" }) +
+    message('<div class="markdown-body">没有插图的纯文字剧情。</div>', { avatar: avatarHtml, className: "centered-message-shell msg-text" });
+  const { $, ui, window, clickMessage } = await openAddon(t, {
+    html, initialTab: null,
+    externalMock: { h3Context: { character: () => character } },
+    setup(win) {
+      win.localStorage.setItem(VISUAL_PROFILES_KEY, savedProfiles);
+      const origFetch = win.fetch;
+      win.fetch = (url, init) => new URL(url, origin).pathname === api + "/presets"
+        ? Response.json({ presets: [{ ...portrait, maxImages }] }) : origFetch(url, init);
+    }
+  });
+  const refSrcs = () => [...ui.querySelectorAll("#refs img")].map((img) => img.src);
+  const refRoles = () => [...ui.querySelectorAll("#refs .ref-role")].map((el) => el.textContent);
+
+  // 1) Message WITH plot illustration: keeps plot illustration as @图片1 and appends three-view sheets.
+  clickMessage(".msg-plot .message-action-bar");
+  await settleAddon();
+  assert.deepEqual(refSrcs(), [plotUrl, frontUrl, faceUrl]);
+  assert.deepEqual(refRoles(), ["图片1 · 构图插图", "图片2 · 正面全身", "图片3 · 面部特写"]);
+
+  // 2) Image card "动起来": keeps plot illustration as @图片1 (matching prompt "@图片1 ") and appends three-view sheets.
+  $(".close").click();
+  window.document.querySelector(".generated-image-card .magic-h3-img-btn").click();
+  await settleAddon();
+  assert.equal($("#prompt").value, "@图片1 ");
+  assert.deepEqual(refSrcs(), [plotUrl, frontUrl, faceUrl]);
+
+  // 3) Text-only message WITH avatar: auto-loads three-view sheets instead of being shadowed by low-res avatar fallback.
+  $(".close").click();
+  clickMessage(".msg-text .message-action-bar");
+  await settleAddon();
+  assert.deepEqual(refSrcs(), [frontUrl, faceUrl]);
+  assert.equal($("#add-avatar").hidden, false);
+
+  // 4) Strict preset cap (maxImages = 1) on plot illustration: preserves plot illustration and reports accurate notice.
+  maxImages = 1;
+  const capped = await openAddon(t, {
+    html, initialTab: null,
+    externalMock: { h3Context: { character: () => character } },
+    setup(win) {
+      win.localStorage.setItem(VISUAL_PROFILES_KEY, savedProfiles);
+      const origFetch = win.fetch;
+      win.fetch = (url, init) => new URL(url, origin).pathname === api + "/presets"
+        ? Response.json({ presets: [{ ...portrait, maxImages: 1 }] }) : origFetch(url, init);
+    }
+  });
+  capped.clickMessage(".msg-plot .message-action-bar");
+  await settleAddon();
+  assert.deepEqual([...capped.ui.querySelectorAll("#refs img")].map((img) => img.src), [plotUrl]);
+  assert.match(capped.$("#notice").textContent, /优先保留已有参考图/);
+});
+
+test("Issue 2: single-clip and multi-part video continuations preserve character refs, asset roles, media names, and rotate only tail frames", async (t) => {
+  const character = { id: "relay-char", name: "林晚" };
+  const frontKey = "rp-images/characters/林晚/front";
+  const frontUrl = origin + "/image/api/image?key=" + encodeURIComponent(frontKey);
+  const sceneUrl = "https://images.example/harbor-bg.png";
+  const part1 = directorUnit("PART 1 of 2", "A woman in a white coat.", "She steps onto the pier.").replace("<Subject 1>:", "<Subject 1> (@图片1):");
+  const part2 = directorUnit("PART 2 of 2", "A woman in a white coat.", "She raises a lantern near @图片2.").replace("<Subject 1>:", "<Subject 1> (@图片1):");
+  const part3 = directorUnit("PART 3 of 3", "A woman in a white coat.", "She turns toward the lighthouse.").replace("<Subject 1>:", "<Subject 1> (@图片1):");
+  const draft = {
+    [character.id]: {
+      scriptId: "script-keep-refs",
+      totalDuration: 90,
+      beatSheet: "",
+      parts: [{ text: part1 }, { text: part2 }, { text: part3 }],
+      activePart: 0,
+      activeSubPart: null,
+      updatedAt: Date.now()
+    }
+  };
+  let nextJobId = 100;
+  const submitted = [];
+  let frameCount = 0;
+  const { $, ui } = await openAddon(t, {
+    initialTab: "library",
+    r2Enabled: true,
+    externalMock: { h3Context: { character: () => character } },
+    setup(win) {
+      win.localStorage.setItem("rph-h3-script-drafts-v1", JSON.stringify(draft));
+      win.localStorage.setItem("rph-h3-jobs-v2", JSON.stringify([{
+        id: 50, status: "done", hasVideo: true, persisted: true, preset: landscape.name,
+        prompt: part1, characterName: character.name,
+        series: { charKey: character.id, scriptId: "script-keep-refs", partIndex: 0, subPartIndex: null, hasSubParts: false, totalParts: 3 },
+        input: {
+          preset: landscape.name, seconds: 30,
+          images: ["asset-front", "asset-scene"],
+          imageRoles: ["正面全身", "场景环境"],
+          imageMeta: [
+            { role: "正面全身", label: "林晚·正面全身", character: character.name, key: frontKey, url: "/image/api/image?key=" + encodeURIComponent(frontKey) },
+            { role: "场景环境", label: "场景环境", url: sceneUrl }
+          ],
+          ref_videos: ["vid-motion"], refVideoNames: ["walk-cycle.mp4"],
+          ref_audios: ["aud-voice"], refAudioNames: ["linwan-voice.mp3"]
+        }
+      }]));
+      const origFetch = win.fetch;
+      win.fetch = async (url, init = {}) => {
+        const path = new URL(url, origin).pathname;
+        if (path === api + "/library") return Response.json({ items: [], totalCount: 0, hasMore: false });
+        if (path === api + "/uploads") return Response.json({ ref: "uploaded-frame-" + (++frameCount) });
+        if (path === api + "/jobs" && init.method === "POST") {
+          const body = JSON.parse(init.body);
+          submitted.push(body);
+          return Response.json({ job: { id: ++nextJobId, status: "done", has_video: true, preset: body.preset, prompt: body.prompt } });
+        }
+        return origFetch(url, init);
+      };
+      win.HTMLMediaElement.prototype.pause = () => {};
+      win.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {} });
+      win.HTMLCanvasElement.prototype.toBlob = (cb) => cb(new win.Blob([bytes], { type: "image/jpeg" }));
+      win.URL.createObjectURL = (file) => "blob:" + origin + "/" + file.name;
+      win.URL.revokeObjectURL = () => {};
+    }
+  });
+  const prepareVideo = (jobId) => {
+    const v = $('[data-job-id="' + jobId + '"] video');
+    Object.defineProperties(v, { videoWidth: { value: 1280 }, videoHeight: { value: 720 }, duration: { value: 15 }, readyState: { value: 2 }, currentTime: { value: 14.85, writable: true } });
+    return v;
+  };
+
+  // 1) Single-clip "截帧续拍" preserves ALL original images (including images[0] character ref!), roles, URLs, and ref video/audio names.
+  prepareVideo(50);
+  const singleBtn = [...ui.querySelectorAll('[data-job-id="50"] button')].find((b) => b.textContent === "截帧续拍");
+  singleBtn.click();
+  await settleAddon();
+  assert.deepEqual([...ui.querySelectorAll("#refs .ref-role")].map((el) => el.textContent),
+    ["图片1 · 构图插图", "图片2 · 正面全身", "图片3 · 场景环境"]);
+  assert.deepEqual([...ui.querySelectorAll("#refs img")].map((img) => img.src),
+    ["blob:" + origin + "/frame-50.jpg", frontUrl, sceneUrl]);
+  assert.match($("#ref-videos").textContent, /walk-cycle\.mp4/);
+  assert.match($("#ref-audios").textContent, /linwan-voice\.mp3/);
+  assert.equal($("#advanced-box").open, true);
+
+  // 2) Multi-part "尾帧接拍下一段" (Part 1 -> Part 2) preserves images[0] character ref, original roles & media names, and shifts @图片N cleanly.
+  $("#library-tab").click();
+  await settleAddon();
+  const nextBtn = $('[data-job-id="50"] [data-action="next-part"]');
+  nextBtn.click();
+  await settleAddon();
+  assert.deepEqual([...ui.querySelectorAll("#refs .ref-role")].map((el) => el.textContent),
+    ["图片1 · 构图插图", "图片2 · 正面全身", "图片3 · 场景环境"]);
+  assert.match($("#ref-videos").textContent, /walk-cycle\.mp4/);
+  assert.match($("#ref-audios").textContent, /linwan-voice\.mp3/);
+  assert.match($("#prompt").value, /<Subject 1> \(@图片1, @图片2\):/);
+  assert.match($("#prompt").value, /near @图片3\./);
+
+  // Submit Part 2 (now has leading tail frame with fromFrame: true), then relay Part 2 -> Part 3:
+  // replaces ONLY the old tail frame (index 0) and keeps character ref + scene ref intact without frame accumulation!
+  $("#job-form").requestSubmit();
+  await settleAddon();
+  assert.equal(submitted[0].images.length, 3);
+  assert.deepEqual(submitted[0].imageRoles, ["构图插图", "正面全身", "场景环境"]);
+  assert.equal(submitted[0].imageMeta[0].fromFrame, true);
+  assert.equal(submitted[0].imageMeta[1].character, character.name);
+
+  prepareVideo(101);
+  $('[data-job-id="101"] [data-action="next-part"]').click();
+  await settleAddon();
+  assert.deepEqual([...ui.querySelectorAll("#refs .ref-role")].map((el) => el.textContent),
+    ["图片1 · 构图插图", "图片2 · 正面全身", "图片3 · 场景环境"]);
+  assert.deepEqual([...ui.querySelectorAll("#refs img")].map((img) => img.src),
+    ["blob:" + origin + "/frame-101.jpg", frontUrl, sceneUrl]);
+  assert.match($("#prompt").value, /<Subject 1> \(@图片1, @图片2\):/);
+});
+
+test("Issue 4: Worker R2 archive persists and restores complete original generation parameters across fresh sessions", async (t) => {
+  const bucket = makeBucket();
+  const ctx = makeContext();
+  const run = (path, init) => worker.fetch(req(path, withAuth(init)), { ...env, RP_SYNC_R2: bucket }, ctx);
+  const fullPayload = {
+    preset: landscape.name,
+    workflow_id: "wf-cinema-v2",
+    prompt: "海港黄昏长镜头。",
+    width: 1280,
+    height: 720,
+    seconds: 15,
+    sampler_steps: 28,
+    interpolate: false,
+    images: ["ref-front", "ref-scene"],
+    imageRoles: ["正面全身", "场景环境"],
+    imageMeta: [
+      { role: "正面全身", label: "林晚·正面全身", character: "林晚", key: "rp-images/characters/林晚/front", url: "/image/api/image?key=rp-images%2Fcharacters%2F%E6%9E%97%E6%99%9A%2Ffront" },
+      { role: "场景环境", label: "场景环境", url: "https://images.example/harbor.png" }
+    ],
+    ref_videos: ["ref-vid-1"],
+    refVideoNames: ["motion.mp4"],
+    ref_audios: ["ref-aud-1"],
+    refAudioNames: ["voice.mp3"],
+    characterName: "林晚",
+    idempotencyKey: "archive-full-params"
+  };
+  let upstreamJobBody = null;
+  let expired = false;
+  t.mock.method(globalThis, "fetch", async (value, init = {}) => {
+    const { pathname } = new URL(value);
+    if (pathname.endsWith("/jobs") && init.method === "POST") {
+      upstreamJobBody = JSON.parse(init.body);
+      return Response.json({ job: { id: 88, status: "pending", preset: landscape.name, workflow_id: "wf-cinema-v2", prompt: fullPayload.prompt } });
+    }
+    if (pathname.endsWith("/jobs/88/video")) return new Response(bytes, { headers: { "Content-Type": "video/mp4", "Content-Length": String(bytes.length) } });
+    if (pathname.endsWith("/jobs/88")) {
+      if (expired) return new Response("gone", { status: 404 });
+      return Response.json({ job: { id: 88, status: "done", has_video: true, has_poster: false, preset: landscape.name, workflow_id: "wf-cinema-v2", prompt: fullPayload.prompt, width: 1280, height: 720, seconds: 15 } });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  // 1) POST /jobs forwards ONLY valid H3 fields upstream, while archiving full input metadata in R2 ctx.json.
+  const created = await run(api + "/jobs", jsonBody(fullPayload));
+  assert.equal(created.status, 200);
+  assert.equal(Object.hasOwn(upstreamJobBody, "imageRoles"), false);
+  assert.equal(Object.hasOwn(upstreamJobBody, "imageMeta"), false);
+  assert.equal(Object.hasOwn(upstreamJobBody, "refVideoNames"), false);
+
+  // 2) Manual persist WITH characterName still reads ctx.json and saves full params into R2 meta.json.
+  const persisted = await run(api + "/jobs/88/persist", jsonBody({ characterName: "林晚" }));
+  assert.equal(persisted.status, 200);
+  const persistedBody = await persisted.json();
+  assert.equal(persistedBody.job.sampler_steps, 28);
+  assert.equal(persistedBody.job.interpolate, false);
+  assert.equal(persistedBody.job.workflow_id, "wf-cinema-v2");
+  assert.deepEqual(persistedBody.input.imageRoles, ["正面全身", "场景环境"]);
+  assert.deepEqual(persistedBody.input.refVideoNames, ["motion.mp4"]);
+  assert.deepEqual(persistedBody.input.refAudioNames, ["voice.mp3"]);
+
+  // 3) After upstream expires, GET /jobs/88 and GET /library return full archived generation parameters.
+  expired = true;
+  const expiredDetail = await (await run(api + "/jobs/88")).json();
+  assert.equal(expiredDetail.storage, "r2");
+  assert.equal(expiredDetail.job.sampler_steps, 28);
+  assert.equal(expiredDetail.job.interpolate, false);
+  assert.deepEqual(expiredDetail.input.images, ["ref-front", "ref-scene"]);
+
+  const libPage = await (await run(api + "/library")).json();
+  assert.equal(libPage.items.length, 1);
+
+  // 4) Fresh browser session (empty localStorage) opens cloud library and "再来一条" restores EVERY original parameter cleanly.
+  const fresh = await openAddon(t, {
+    initialTab: "library",
+    setup(win) {
+      win.HTMLMediaElement.prototype.pause = () => {};
+      const origFetch = win.fetch;
+      win.fetch = (url, init) => new URL(url, origin).pathname === api + "/library"
+        ? Response.json(libPage) : origFetch(url, init);
+    }
+  });
+  const recomposeBtn = [...fresh.ui.querySelectorAll('[data-job-id="88"] button')].find((b) => b.textContent === "再来一条");
+  recomposeBtn.click();
+  await settleAddon();
+  assert.equal(fresh.$("#preset").value, landscape.name);
+  assert.equal(fresh.$("#prompt").value, fullPayload.prompt);
+  assert.equal(fresh.$("#opt-seconds").value, "15");
+  assert.equal(fresh.$("#opt-resolution").value, "1280x720");
+  assert.equal(fresh.$("#opt-interpolate").value, "false");
+  assert.equal(fresh.$("#opt-steps").value, "28");
+  assert.deepEqual([...fresh.ui.querySelectorAll("#refs .ref-role")].map((el) => el.textContent),
+    ["图片1 · 正面全身", "图片2 · 场景环境"]);
+  assert.deepEqual([...fresh.ui.querySelectorAll("#refs img")].map((img) => img.src),
+    [origin + "/image/api/image?key=rp-images%2Fcharacters%2F%E6%9E%97%E6%99%9A%2Ffront", "https://images.example/harbor.png"]);
+  assert.match(fresh.$("#ref-videos").textContent, /motion\.mp4/);
+  assert.match(fresh.$("#ref-audios").textContent, /voice\.mp3/);
+  assert.equal(fresh.$("#notice").textContent, "");
 });

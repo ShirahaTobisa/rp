@@ -1604,7 +1604,103 @@ async function readH3Meta(bucket, id) {
 async function readH3Context(bucket, id) {
     const obj = await bucket.get(h3Keys(id).ctx);
     if (!obj) return null;
-    try { return await readJson(obj, 4096); } catch { return null; }
+    try { return await readJson(obj, 16384); } catch { return null; }
+}
+
+function sanitizeH3RefUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    const text = raw.trim();
+    if (!text || text.length > 1024) return '';
+    if (text.startsWith('/image/api/')) return text;
+    try {
+        const parsed = new URL(text);
+        return parsed.protocol === 'https:' ? parsed.href : '';
+    } catch {
+        return '';
+    }
+}
+
+function sanitizeH3JobInput(raw, fallbackPayload = null) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const base = fallbackPayload && typeof fallbackPayload === 'object' && !Array.isArray(fallbackPayload) ? fallbackPayload : {};
+    const pickStr = (value, max) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : '';
+    const pickInt = value => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+    const pickPos = value => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+    const pickStrList = (value, maxItems, maxLen) => Array.isArray(value)
+        ? value.slice(0, maxItems).filter(item => typeof item === 'string' && item.trim()).map(item => item.trim().slice(0, maxLen))
+        : [];
+    const pickLabelList = (value, limit, maxLen) => Array.isArray(value)
+        ? value.slice(0, limit).map(item => typeof item === 'string' ? item.trim().slice(0, maxLen) : '')
+        : [];
+
+    const input = {};
+    const preset = pickStr(base.preset ?? source.preset, 256);
+    const workflowId = pickStr(base.workflow_id ?? source.workflow_id, 256);
+    const video = pickStr(base.video ?? source.video, 512);
+    if (preset) input.preset = preset;
+    if (workflowId) input.workflow_id = workflowId;
+    if (video) input.video = video;
+
+    const width = pickInt(base.width ?? source.width);
+    const height = pickInt(base.height ?? source.height);
+    const seconds = pickPos(base.seconds ?? source.seconds);
+    const samplerSteps = pickInt(base.sampler_steps ?? source.sampler_steps);
+    const interpolate = typeof base.interpolate === 'boolean' ? base.interpolate
+        : (typeof source.interpolate === 'boolean' ? source.interpolate : null);
+    if (width !== null) input.width = width;
+    if (height !== null) input.height = height;
+    if (seconds !== null) input.seconds = seconds;
+    if (samplerSteps !== null) input.sampler_steps = samplerSteps;
+    if (interpolate !== null) input.interpolate = interpolate;
+
+    const images = pickStrList(base.images ?? source.images, 20, 512);
+    if (images.length) {
+        input.images = images;
+        const imageRoles = pickLabelList(source.imageRoles, images.length, 128);
+        if (imageRoles.some(Boolean)) input.imageRoles = imageRoles;
+        if (Array.isArray(source.imageMeta)) {
+            const imageMeta = source.imageMeta.slice(0, images.length).map(entry => {
+                if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return {};
+                const item = {};
+                const role = pickStr(entry.role, 128);
+                const label = pickStr(entry.label, 128);
+                const character = pickStr(entry.character, 96);
+                const key = pickStr(entry.key, 256);
+                const url = sanitizeH3RefUrl(entry.url);
+                if (role) item.role = role;
+                if (label) item.label = label;
+                if (character) item.character = character;
+                if (key && key.startsWith('rp-images/characters/')) item.key = key;
+                if (url) item.url = url;
+                if (entry.fromFrame === true) item.fromFrame = true;
+                return item;
+            });
+            if (imageMeta.some(item => Object.keys(item).length > 0)) input.imageMeta = imageMeta;
+        }
+    }
+
+    const refVideos = pickStrList(base.ref_videos ?? source.ref_videos, 20, 512);
+    if (refVideos.length) {
+        input.ref_videos = refVideos;
+        const names = pickLabelList(source.refVideoNames, refVideos.length, 128);
+        if (names.some(Boolean)) input.refVideoNames = names;
+    }
+
+    const refAudios = pickStrList(base.ref_audios ?? source.ref_audios, 20, 512);
+    if (refAudios.length) {
+        input.ref_audios = refAudios;
+        const names = pickLabelList(source.refAudioNames, refAudios.length, 128);
+        if (names.some(Boolean)) input.refAudioNames = names;
+    }
+
+    if (!Object.keys(input).length) return null;
+    if (encoder.encode(JSON.stringify(input)).byteLength > 12288 && input.imageMeta) {
+        input.imageMeta = input.imageMeta.map(({ url: _u, ...rest }) => rest);
+    }
+    if (encoder.encode(JSON.stringify(input)).byteLength > 12288) {
+        delete input.imageMeta;
+    }
+    return encoder.encode(JSON.stringify(input)).byteLength <= 12288 ? input : null;
 }
 
 function serializeH3Meta(meta, maxBytes = 65536) {
@@ -1627,7 +1723,7 @@ function serializeH3Meta(meta, maxBytes = 65536) {
     return JSON.stringify(meta);
 }
 
-async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
+async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '', extraInput = null) {
     const bucket = env.RP_SYNC_R2;
     const { id } = job;
     const keys = h3Keys(id);
@@ -1657,16 +1753,25 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
             }
         }
 
-        const storedCtx = extraCharacter ? null : await readH3Context(bucket, id);
+        const storedCtx = await readH3Context(bucket, id);
         const characterName = cleanH3Character(extraCharacter || storedCtx?.characterName || '');
+        const input = sanitizeH3JobInput(storedCtx?.input) || sanitizeH3JobInput(extraInput) || null;
+        const workflowId = String(job.workflow_id || input?.workflow_id || '').slice(0, 256);
+        const samplerSteps = job.sampler_steps ?? input?.sampler_steps ?? null;
+        const interpolate = typeof job.interpolate === 'boolean' ? job.interpolate
+            : (typeof input?.interpolate === 'boolean' ? input.interpolate : null);
         const meta = {
             h3JobId: id,
-            preset: (job.preset || job.workflow_id || 'standard').slice(0, 256),
+            preset: (job.preset || job.workflow_id || input?.preset || input?.workflow_id || 'standard').slice(0, 256),
+            ...(workflowId ? { workflowId } : {}),
             prompt: String(job.prompt || '').slice(0, 16000),
             characterName,
-            width: job.width,
-            height: job.height,
-            seconds: job.seconds,
+            width: job.width ?? input?.width ?? null,
+            height: job.height ?? input?.height ?? null,
+            seconds: job.seconds ?? input?.seconds ?? null,
+            ...(samplerSteps !== null ? { samplerSteps } : {}),
+            ...(interpolate !== null ? { interpolate } : {}),
+            ...(input ? { input } : {}),
             hasPoster,
             videoKey: keys.video,
             videoBytes: (await bucket.head(keys.video))?.size ?? null,
@@ -2010,11 +2115,15 @@ function h3JobDetails(job, meta) {
             id: meta.h3JobId,
             status: 'done',
             preset: meta.preset,
+            workflow_id: meta.workflowId || job.workflow_id || '',
             prompt: meta.prompt,
             character_name: meta.characterName || '',
             width: meta.width,
             height: meta.height,
             seconds: meta.seconds,
+            sampler_steps: meta.samplerSteps ?? job.sampler_steps ?? null,
+            interpolate: typeof meta.interpolate === 'boolean' ? meta.interpolate
+                : (typeof job.interpolate === 'boolean' ? job.interpolate : null),
             has_video: true,
             has_poster: meta.hasPoster,
             created_at: meta.createdAt
@@ -2024,6 +2133,7 @@ function h3JobDetails(job, meta) {
     return {
         job, storage: meta ? 'r2' : 'upstream', persisted: Boolean(meta),
         characterName: meta?.characterName || job.character_name || '',
+        ...(meta?.input ? { input: meta.input } : {}),
         videoUrl: job.has_video ? mediaUrl + '?kind=video' : null,
         downloadUrl: job.has_video ? mediaUrl + '?kind=video&download=1' : null,
         posterUrl: job.has_poster ? mediaUrl + '?kind=poster' : null
@@ -2308,13 +2418,18 @@ async function h3(request, env, ctx, url) {
                 return errorReply(400, 'invalid_idempotency_key', '任务防重复标识无效');
             }
             const characterName = cleanH3Character(body.characterName || '');
-            const created = await createH3Job(base, requireH3Card(runtimeCard), buildH3JobPayload(body), key || crypto.randomUUID());
-            if (bucket && characterName) {
-                background(ctx, bucket.put(h3Keys(created.job.id).ctx, JSON.stringify({ characterName }), {
+            const payload = buildH3JobPayload(body);
+            const created = await createH3Job(base, requireH3Card(runtimeCard), payload, key || crypto.randomUUID());
+            const storedInput = sanitizeH3JobInput(body, payload);
+            if (bucket && (characterName || storedInput)) {
+                await bucket.put(h3Keys(created.job.id).ctx, JSON.stringify({
+                    characterName,
+                    ...(storedInput ? { input: storedInput } : {})
+                }), {
                     httpMetadata: { contentType: 'application/json; charset=utf-8' }
-                }).then(() => { state(env).storage = null; }));
+                }).then(() => { state(env).storage = null; }).catch(() => {});
             }
-            return reply({ ...created, characterName });
+            return reply({ ...created, characterName, ...(storedInput ? { input: storedInput } : {}) });
         }
 
         if (method === 'POST' && path === '/__h3/api/jobs/batch-delete') {
@@ -2353,7 +2468,7 @@ async function h3(request, env, ctx, url) {
                 const job = await getH3Job(base, requireH3Card(runtimeCard), id);
                 if (job.status !== 'done' || !job.has_video) return errorReply(400, 'job_not_ready', '任务尚未生成可保存的成片');
                 const body = await readH3Json(request).catch(() => ({}));
-                return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''))));
+                return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''), body?.input || null)));
             }
             if (method === 'DELETE' && !action) {
                 await deleteH3JobEverywhere(env, base, runtimeCard, id);

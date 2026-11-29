@@ -539,7 +539,7 @@
             if (!item || item.enabled === false) continue;
             const content = clean(item.content), comment = clean(item.comment);
             if (!content) continue;
-            const entry = ((comment ? comment + '：' : '') + content).slice(0, 400);
+            const entry = (comment ? comment + '：' : '') + content;
             if (item.constant === true) constant.push(entry);
             else {
                 const keys = item.keys ?? item.key ?? item.keywords;
@@ -549,7 +549,7 @@
                 else if (keywords.some(key => context.includes(key))) matched.push(entry);
             }
         }
-        return constant.concat(matched, remaining).join('\n').slice(0, 2000);
+        return constant.concat(matched, remaining).join('\n');
     }
     function readPresetList(useFallbackName = true) {
         const list = get('presets');
@@ -566,7 +566,7 @@
     }
     function readEnabledPresets() {
         return readPresetList(false)?.filter(item => item.enabled)
-            .map(({ name, content }) => name ? '[' + name + '] ' + content : content).join('\n\n').slice(0, 6000) ?? null;
+            .map(({ name, content }) => name ? '[' + name + '] ' + content : content).join('\n\n') ?? null;
     }
     function readHistory(anchorIndex = null, limit = 30, beforeIndex = null) {
         const history = get('chatHistory');

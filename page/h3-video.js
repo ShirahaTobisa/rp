@@ -1067,6 +1067,7 @@
   let chatAttempt = 0;
   let draftCharKey = null;
   let visualProfile = null;
+  let composerSession = 0;
   let scriptDuration = 0;
   let scriptParts = [];
   let scriptId = "";
@@ -1665,6 +1666,7 @@
       progress: job.progress || "",
       error: job.error || "",
       preset: job.preset || job.workflow_id || previous?.preset || fallbackPayload?.preset || "",
+      workflowId: job.workflow_id || previous?.workflowId || fallbackPayload?.workflow_id || "",
       prompt: job.prompt ?? previous?.prompt ?? fallbackPayload?.prompt ?? "",
       characterName: data.characterName || job.character_name || previous?.characterName || fallbackCharacter || "",
       createdAt: job.created_at || previous?.createdAt || new Date().toISOString(),
@@ -1673,8 +1675,12 @@
       width: job.width ?? previous?.width,
       height: job.height ?? previous?.height,
       seconds: job.seconds ?? previous?.seconds,
+      samplerSteps: job.sampler_steps ?? previous?.samplerSteps ?? fallbackPayload?.sampler_steps ?? null,
+      interpolate: typeof job.interpolate === "boolean" ? job.interpolate
+        : (typeof previous?.interpolate === "boolean" ? previous.interpolate
+          : (typeof fallbackPayload?.interpolate === "boolean" ? fallbackPayload.interpolate : null)),
       persisted: data.persisted ?? previous?.persisted ?? false,
-      input: previous?.input || fallbackPayload,
+      input: previous?.input || fallbackPayload || data.input,
       series: series || previous?.series
     };
     localJobs.set(job.id, updated);
@@ -1771,7 +1777,11 @@
         libraryJobs.set(item.h3JobId, {
           id: item.h3JobId, status: "done", persisted: true, hasVideo: true,
           hasPoster: item.hasPoster, prompt: item.prompt, preset: item.preset,
+          workflowId: item.workflowId || "",
           width: item.width, height: item.height, seconds: item.seconds,
+          samplerSteps: item.samplerSteps ?? null,
+          interpolate: typeof item.interpolate === "boolean" ? item.interpolate : null,
+          ...(item.input ? { input: item.input } : {}),
           characterName: item.characterName || "", createdAt: item.createdAt
         });
         if (item.characterName) libraryCharacters.add(item.characterName);
@@ -2160,6 +2170,7 @@
       remove.disabled = busy;
       remove.setAttribute("aria-label", "移除" + num);
       remove.addEventListener("click", () => {
+        composerSession++;
         removeReferences(index, 1);
         prompt.value = prompt.value.replace(imgMentionRe, (mention, label) => {
           const number = Number(label);
@@ -2299,6 +2310,7 @@
         }
         const idx = references.findIndex((item) => item.url === ref.url);
         if (idx >= 0) {
+          composerSession++;
           removeReferences(idx, 1);
           renumberMentions("图片", idx, references.length);
           promptEdited();
@@ -2736,7 +2748,7 @@
     const presetItems = includePresets.checked ? readRpPresetItems(context) : [];
     const presets = presetItems === null ? (context?.presets?.() ?? null)
       : presetItems.filter(isPresetSelected).map(({ name, content }) => "[" + name + "] " + content).join("\n\n");
-    if (presets?.trim()) lines.push("", "<RP-Hub 启用预设补充>", presets.slice(0, 6000));
+    if (presets?.trim()) lines.push("", "<RP-Hub 启用预设补充>", presets);
     const anchors = selected.length ? selected.map((turn) => turn.statusAnchors) : [storyContext?.statusAnchors];
     const status = [...new Set(anchors.filter(Boolean).flatMap((text) => text.split("\n")))].join("\n");
     if (status) lines.push("", "<当前场景与服装状态>", status);
@@ -2987,17 +2999,25 @@
     saveVisualProfile();
   }
 
-  function loadProfileReferences(auto = false) {
+  function hasBoundProfileSlots() {
+    return Boolean(visualProfile && Object.values(activeProfileVariant().slots).some(Boolean));
+  }
+
+  function loadProfileReferences(auto = false, { allowExisting = false } = {}) {
     if (auto && !selectedPreset() && (statusRequest || presetRequest)) {
       const profile = visualProfile;
+      const session = composerSession;
       void Promise.resolve(statusRequest).then(() => presetRequest).then(() => {
-        if (dialog.open && visualProfile === profile && profile.autoLoad && !references.length) loadProfileReferences(true);
+        if (dialog.open && visualProfile === profile && profile.autoLoad && composerSession === session &&
+            (allowExisting || !references.length)) {
+          loadProfileReferences(true, { allowExisting });
+        }
       });
       return;
     }
     const charName = composerCharacter().name || "";
     const slots = activeProfileVariant().slots;
-    const seen = new Set(references.map(({ url }) => url));
+    const seen = new Set(references.map(({ url }) => url).filter(Boolean));
     const pending = Object.entries(PROFILE_SLOTS).flatMap(([id, role]) => {
       const slot = slots[id];
       if (!slot) return [];
@@ -3006,20 +3026,28 @@
       seen.add(url);
       return [{ url, key: slot.key || "", character: charName, role, label: charName ? charName + "·" + role : role }];
     });
-    const loaded = pending.slice(0, Math.max(0, referenceLimit() - references.length));
+    const limit = referenceLimit();
+    const hadExisting = references.length > 0;
+    const loaded = pending.slice(0, Math.max(0, limit - references.length));
     if (loaded.length) {
       references.push(...loaded);
       resetDraftKey();
       renderComposer();
     }
     if (loaded.length < pending.length) {
-      showNotice("三视图超出当前预设图片上限，已优先载入前 " + referenceLimit() + " 张。");
+      if (hadExisting && !loaded.length) {
+        showNotice("当前参考图已达预设上限（" + limit + " 张），已优先保留已有参考图（未载入三视图）。");
+      } else if (hadExisting) {
+        showNotice("已优先保留已有参考图，并补入 " + loaded.length + " 张三视图（已达预设 " + limit + " 张上限）。");
+      } else {
+        showNotice("三视图超出当前预设图片上限，已优先载入前 " + limit + " 张。");
+      }
     } else if (!auto) {
       showNotice(loaded.length ? "已载入 " + loaded.length + " 张三视图。" : "本形态的三视图已在参考图中。");
     }
   }
 
-  function restoreCharacterDraft(restorePrompt, keepCurrent = false) {
+  function restoreCharacterDraft(restorePrompt, keepCurrent = false, { autoLoad = true, allowExisting = false } = {}) {
     const character = composerCharacter();
     const key = String(character.id || character.uuid || character.name || "").trim();
     const profiles = readCharacterMap(STORAGE_KEYS.visualProfiles);
@@ -3033,12 +3061,20 @@
       if (visualProfile.bible) saveCharacterEntry(STORAGE_KEYS.visualProfiles, key, visualProfile, 40);
     }
     if (key !== draftCharKey) {
+      if (keepCurrent && draftCharKey !== null) {
+        composerSession++;
+        removeReferences();
+        optionalAvatar = null;
+        optionalUserAvatar = null;
+      }
       profileVariantName.value = "";
       pendingRelay = null;
     }
     bibleText.value = visualProfile.bible;
     renderVisualProfile();
-    if (visualProfile.autoLoad && !references.length) loadProfileReferences(true);
+    if (autoLoad && visualProfile.autoLoad && (allowExisting || !references.length)) {
+      loadProfileReferences(true, { allowExisting });
+    }
     if (keepCurrent && key === draftCharKey) return;
     if (restorePrompt && activeSegment) {
       prompt.value = "";
@@ -3766,17 +3802,28 @@
       if (stepsValue !== null) payload.sampler_steps = stepsValue;
       if (refVideoRefs.length) payload.ref_videos = refVideoRefs;
       if (refAudioRefs.length) payload.ref_audios = refAudioRefs;
+      const assetMeta = {
+        ...(references.length ? {
+          imageRoles: references.map(({ role }) => role || "构图插图"),
+          imageMeta: references.map((ref) => ({
+            role: ref.role || "构图插图",
+            label: ref.label || ref.role || "构图插图",
+            ...(ref.character ? { character: ref.character } : {}),
+            ...(ref.key ? { key: ref.key } : {}),
+            ...(persistableRefUrl(ref.url) ? { url: persistableRefUrl(ref.url) } : {}),
+            ...(ref.fromFrame ? { fromFrame: true } : {})
+          }))
+        } : {}),
+        ...(refVideos.length ? { refVideoNames: refVideos.map(({ name }) => name || "参考视频") } : {}),
+        ...(refAudios.length ? { refAudioNames: refAudios.map(({ name }) => name || "参考音频") } : {})
+      };
       const data = await post("/jobs", {
         ...payload,
+        ...assetMeta,
         idempotencyKey: draftKey,
         ...(charName ? { characterName: charName } : {})
       });
-      updateJob(data, {
-        ...payload,
-        imageRoles: references.map(({ role }) => role),
-        refVideoNames: refVideos.map(({ name }) => name),
-        refAudioNames: refAudios.map(({ name }) => name)
-      }, charName, series);
+      updateJob(data, { ...payload, ...assetMeta }, charName, series);
       if (data.job.status === "done" && status?.r2Enabled) {
         void request("/jobs/" + data.job.id).then((result) => {
           if (!localJobs.has(data.job.id) || jobActions.has(data.job.id)) return;
@@ -3797,14 +3844,61 @@
     }
   });
 
+  function persistableRefUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) return "";
+    try {
+      const parsed = new URL(rawUrl, location.href);
+      if (parsed.origin === location.origin && parsed.pathname.startsWith("/image/api/")) {
+        return parsed.pathname + parsed.search;
+      }
+      return parsed.protocol === "https:" ? parsed.href : "";
+    } catch { return ""; }
+  }
+
+  function isCharacterRef(ref) {
+    return Boolean(ref?.character || ref?.role === "人物外观" || Object.values(PROFILE_SLOTS).includes(ref?.role));
+  }
+
+  function restoreInputReferences(input, { skipContinuationFrame = false } = {}) {
+    if (!Array.isArray(input?.images)) return [];
+    return input.images.flatMap((uploaded, i) => {
+      const meta = input.imageMeta?.[i];
+      if (skipContinuationFrame && i === 0 && meta?.fromFrame) return [];
+      const role = meta?.role || input.imageRoles?.[i] || "构图插图";
+      const character = meta?.character || "";
+      const label = meta?.label || (character ? character + "·" + role : role);
+      const key = meta?.key || "";
+      const rawUrl = meta?.url || (key ? galleryReference(key).url : "");
+      let url = "";
+      if (rawUrl) {
+        try {
+          const parsed = new URL(rawUrl, location.href);
+          if (parsed.protocol === "https:" || parsed.origin === location.origin) url = parsed.href;
+        } catch {}
+      }
+      return [{
+        uploaded,
+        role,
+        label,
+        origIndex: i,
+        ...(character ? { character } : {}),
+        ...(key ? { key } : {}),
+        ...(url ? { url } : {}),
+        ...(meta?.fromFrame ? { fromFrame: true } : {})
+      }];
+    });
+  }
+
   function populateComposer(text, refs, preset, source, {
-    context = null, anchorIndex = null, selectAnchor = false, avatar = null, userAvatar = null, excerpt = "", keepReferences = false
+    context = null, anchorIndex = null, selectAnchor = false, avatar = null, userAvatar = null, excerpt = "",
+    keepReferences = false, autoLoadProfile = true, fallbackAvatar = false
   } = {}) {
     openDrawer("compose", source, false);
     if (submitting) {
       showNotice("请等待当前任务提交完成。");
       return;
     }
+    composerSession++;
     stopCompilation();
     closeGallery();
     removeReferences();
@@ -3835,26 +3929,34 @@
     focusNote.value = "";
     const limit = referenceLimit();
     references = keepReferences ? refs : refs.slice(0, limit);
-    restoreCharacterDraft(!text);
+    restoreCharacterDraft(!text, false, { autoLoad: autoLoadProfile, allowExisting: true });
+    if (fallbackAvatar && !references.length && avatar && limit > 0 &&
+        !(autoLoadProfile && visualProfile?.autoLoad && hasBoundProfileSlots())) {
+      references.push({ ...avatar });
+      renderComposer();
+    }
     if (!keepReferences && refs.length > limit) showNotice("已添加至当前预设的图片上限。");
     return true;
   }
 
   function recompose(job, source) {
     const { input } = job;
-    const refs = (input?.images || []).map((uploaded, i) => {
-      const role = input.imageRoles?.[i] || "构图插图";
-      return { uploaded, role, label: role };
-    });
-    if (!populateComposer(input?.prompt ?? job.prompt, refs, input?.preset || job.preset, source, { keepReferences: true })) return;
+    const refs = restoreInputReferences(input).map(({ origIndex: _i, ...ref }) => ref);
+    const context = job.characterName ? { character: { name: job.characterName } } : null;
+    if (!populateComposer(input?.prompt ?? job.prompt, refs, input?.preset || job.preset, source, {
+      context, keepReferences: true, autoLoadProfile: false
+    })) return;
     refVideos = (input?.ref_videos || []).map((uploaded, i) => ({ uploaded, name: input.refVideoNames?.[i] || "参考视频" }));
     refAudios = (input?.ref_audios || []).map((uploaded, i) => ({ uploaded, name: input.refAudioNames?.[i] || "参考音频" }));
     setSegmentSeconds(selectedPreset()?.defaultSeconds);
     const restoredSeconds = setSegmentSeconds(input?.seconds ?? job.seconds);
     const dimensions = (value) => value?.width && value?.height ? value.width + "x" + value.height : "";
-    optResolution.value = [dimensions(input), dimensions(job)].find((size) => size && [...optResolution.options].some((option) => option.value === size)) || "";
-    optInterpolate.value = typeof input?.interpolate === "boolean" ? String(input.interpolate) : "";
-    optSteps.value = Number.isInteger(input?.sampler_steps) ? input.sampler_steps : "";
+    const targetSize = input ? dimensions(input) : dimensions(job);
+    optResolution.value = targetSize && [...optResolution.options].some((option) => option.value === targetSize) ? targetSize : "";
+    const interp = input ? input.interpolate : job.interpolate;
+    optInterpolate.value = typeof interp === "boolean" ? String(interp) : "";
+    const steps = input ? input.sampler_steps : (job.samplerSteps ?? job.sampler_steps);
+    optSteps.value = Number.isInteger(steps) ? steps : "";
     if (restoredSeconds || optResolution.value || optInterpolate.value || optSteps.value || refVideos.length || refAudios.length) advancedBox.open = true;
     renderComposer();
     if (!input) showNotice("已恢复提示词与已知规格（旧归档不含原始参考素材或步数，可按需补充）。");
@@ -3907,21 +4009,51 @@
         character: job.characterName ? { name: job.characterName } : null,
         prevScene: { characterName: job.characterName || "", summary: summarizeJobContinuity(job) }
       };
-      const refs = [{ file, url: objectUrl, objectUrl, name, role: "构图插图", label: "构图插图" }];
+      const frameRef = { file, url: objectUrl, objectUrl, name, role: "构图插图", label: "构图插图", fromFrame: true };
+      const hadLeadingFrame = Boolean(job.input?.imageMeta?.[0]?.fromFrame);
+      const rawCarried = restoreInputReferences(job.input, { skipContinuationFrame: true });
+      const targetPreset = presetChoices.find((item) => item.name === job.preset) || selectedPreset();
+      const maxImgs = targetPreset?.maxImages ?? 7;
+      const maxCarried = Math.max(0, maxImgs - 1);
+      const carried = rawCarried.length <= maxCarried ? rawCarried
+        : [...rawCarried.filter(isCharacterRef), ...rawCarried.filter((ref) => !isCharacterRef(ref))].slice(0, maxCarried);
+      const refs = [frameRef, ...carried.map(({ origIndex: _i, ...ref }) => ref)];
       let text = nextSeg?.text || "@图片1 承接上一幕画面，";
       if (nextSeg) {
-        for (const uploaded of job.input?.images?.slice(1) || []) refs.push({ uploaded, role: "构图插图" });
+        if (carried.length) {
+          const needsCompileShift = !hadLeadingFrame ||
+            (/@图片1(?!\d)/.test(text) && !/@图片[2-9]\d*/.test(text));
+          const mentionMap = new Map(carried.map((item, idx) => [
+            needsCompileShift && hadLeadingFrame ? idx + 1 : item.origIndex + 1,
+            idx + 2
+          ]));
+          if ([...mentionMap].some(([from, to]) => from !== to)) {
+            text = text.replace(/<d>[\s\S]*?<\/d>|@图片([0-9]+)/gi, (full, num) => {
+              if (!num) return full;
+              const mapped = mentionMap.get(Number(num));
+              return mapped ? "@图片" + mapped : full;
+            });
+          }
+        }
         if (!/@图片1(?!\d)/.test(text)) {
-          text = /^<Subject 1>/m.test(text)
-            ? text.replace(/^<Subject 1>[ \t]*:?[ \t]*/m, "<Subject 1> (@图片1): ")
-            : "Use @图片1 as the opening continuity frame.\n" + text;
+          if (/^<Subject 1>[ \t]*\(([^)]+)\)[ \t]*:?[ \t]*/m.test(text)) {
+            text = text.replace(/^<Subject 1>[ \t]*\(([^)]+)\)[ \t]*:?[ \t]*/m, "<Subject 1> (@图片1, $1): ");
+          } else if (/^<Subject 1>/m.test(text)) {
+            text = text.replace(/^<Subject 1>[ \t]*:?[ \t]*/m, "<Subject 1> (@图片1): ");
+          } else {
+            text = "Use @图片1 as the opening continuity frame.\n" + text;
+          }
         }
       }
-      populateComposer(text, refs, job.preset, button, { context, keepReferences: true });
+      const hasCarriedChar = carried.some(isCharacterRef);
+      populateComposer(text, refs, job.preset, button, { context, keepReferences: true, autoLoadProfile: !hasCarriedChar });
+      refVideos = (job.input?.ref_videos || []).map((uploaded, i) => ({ uploaded, name: job.input.refVideoNames?.[i] || "参考视频" }));
+      refAudios = (job.input?.ref_audios || []).map((uploaded, i) => ({ uploaded, name: job.input.refAudioNames?.[i] || "参考音频" }));
+      if (refVideos.length || refAudios.length) advancedBox.open = true;
       if (nextSeg) {
-        refVideos = (job.input?.ref_videos || []).map((uploaded) => ({ uploaded, name: "上一段参考" }));
-        refAudios = (job.input?.ref_audios || []).map((uploaded) => ({ uploaded, name: "上一段参考" }));
         loadPart(nextSeg.partIndex, nextSeg.subPartIndex, text);
+      } else {
+        renderComposer();
       }
       showNotice(nextSeg ? "已用尾帧作为 @图片1 载入 " + nextSeg.label + "。" :
         "已截取视频画面作为 @图片1，可继续编写下一幕剧情。");
@@ -4036,7 +4168,10 @@
           throw error;
         }
       } else {
-        const body = action === "persist" && job.characterName ? { characterName: job.characterName } : {};
+        const body = action === "persist" ? {
+          ...(job.characterName ? { characterName: job.characterName } : {}),
+          ...(job.input ? { input: job.input } : {})
+        } : {};
         const data = await post("/jobs/" + job.id + "/" + action, body);
         updateJob(data, null, job.characterName);
         showNotice(action === "persist" ? "已保存到 R2。" : "已取消该任务。");
@@ -4159,7 +4294,16 @@
     }
     for (const [id, shared] of libraryJobs) {
       if ((!libraryFilterChar || shared.characterName === libraryFilterChar) && matchesQuery(shared)) {
-        entries.set(id, { ...entries.get(id), ...shared });
+        const local = entries.get(id);
+        entries.set(id, {
+          ...local,
+          ...shared,
+          input: local?.input || shared.input,
+          samplerSteps: shared.samplerSteps ?? local?.samplerSteps ?? null,
+          interpolate: typeof shared.interpolate === "boolean" ? shared.interpolate
+            : (typeof local?.interpolate === "boolean" ? local.interpolate : null),
+          workflowId: shared.workflowId || local?.workflowId || ""
+        });
       }
     }
     const running = Array.from(localJobs.values()).filter(active).length;
@@ -4560,12 +4704,13 @@
       if (isSiteLocked()) return;
       if (kind === "msg") {
         const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(target);
-        populateComposer(context?.text || "", refs.length || !avatar ? refs : [{ ...avatar }], "", button, {
+        populateComposer(context?.text || "", refs, "", button, {
           context,
           anchorIndex,
           selectAnchor: true,
           avatar,
-          userAvatar
+          userAvatar,
+          fallbackAvatar: true
         });
       } else {
         const image = target.querySelector("img");
@@ -4604,12 +4749,12 @@
       event.stopPropagation();
       if (isSiteLocked()) return;
       const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(card);
-      const autoRefs = refs.length ? refs : (avatar ? [{ ...avatar }] : []);
-      populateComposer(promptText, autoRefs, "", openBtn, {
+      populateComposer(promptText, refs, "", openBtn, {
         context,
         anchorIndex,
         avatar,
-        userAvatar
+        userAvatar,
+        fallbackAvatar: true
       });
       showNotice("已带入本幕高光分镜与参考图，确认无误即可点「生成视频」。");
     });
@@ -4773,13 +4918,13 @@
       const { text, anchorEl } = snapshot;
       try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
       const { context, anchorIndex, refs, avatar, userAvatar } = messageInputs(anchorEl);
-      const autoRefs = refs.length ? refs : (avatar ? [{ ...avatar }] : []);
-      populateComposer(text, autoRefs, "", anchorEl, {
+      populateComposer(text, refs, "", anchorEl, {
         context,
         anchorIndex,
         avatar,
         userAvatar,
-        excerpt: text
+        excerpt: text,
+        fallbackAvatar: true
       });
       showNotice("已锁定划选剧情片段，可直接点「AI 生成分镜」精准拍这一幕。");
     });
