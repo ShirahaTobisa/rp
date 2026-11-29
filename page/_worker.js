@@ -995,7 +995,8 @@ function normalizeH3Presets(rawList) {
             width: typeof raw.width === "number" ? raw.width : typeof raw.canvas_width === "number" ? raw.canvas_width : fallback?.width,
             height: typeof raw.height === "number" ? raw.height : typeof raw.canvas_height === "number" ? raw.canvas_height : fallback?.height,
             available: typeof raw.available === "boolean" ? raw.available : true,
-            description: preferred?.description ?? fallback?.description ?? `${name}（${family}）`
+            // 没有现成说明的档位，用视频服务自带的说明（note），都没有才显示内部名字。
+            description: preferred?.description ?? fallback?.description ?? ((typeof raw.note === "string" && raw.note.trim()) || `${name}（${family}）`)
         });
     }
     if (items.length === 0) return H3_DEFAULT_PRESETS;

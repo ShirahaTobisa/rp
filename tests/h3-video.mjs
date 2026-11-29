@@ -886,7 +886,7 @@ test("Worker enforces RP_SYNC_PASSWORD, verifies custom baseUrl+cardCode live, b
       { name: "scale", family: "upscale" },
       { name: "motion", family: "motion", input_kind: "video" },
       { name: "unavailable_scale", family: "upscale", available: false },
-      { name: "custom", family: "direct" },
+      { name: "custom", family: "direct", note: " 上传主角图，写一段打斗需求 " },
       { name: "standard_portrait", family: "recipe", available: true, durations: [15] }
     ] });
   });
@@ -921,6 +921,8 @@ test("Worker enforces RP_SYNC_PASSWORD, verifies custom baseUrl+cardCode live, b
   assert.equal(cfgBody.cardSource, "local");
   assert.deepEqual(cfgBody.presets.map((item) => item.name), ["standard_portrait", "custom", "scale", "motion"]);
   assert.equal(cfgBody.presets.find((item) => item.family === "upscale").inputKind, "video");
+  // 没有现成说明的档位：有服务自带的 note 就用它，没有才是内部名字。
+  assert.deepEqual(cfgBody.presets.slice(1, 3).map((item) => item.description), ["上传主角图，写一段打斗需求", "scale（upscale）"]);
   assert.ok(!JSON.stringify(cfgBody).includes("good-user-card"));
 
   // Preset 60s cache absorbs repeat GET /presets.
