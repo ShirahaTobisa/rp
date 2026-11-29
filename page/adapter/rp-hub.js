@@ -4,7 +4,7 @@
   "id": "rp-hub",
   "image": {
     "ynai": {
-      "base": "https://nai.rinko.ai",
+      "base": "",
       "modelsPath": "/v1/models",
       "generatePath": "/v1/images/generations",
       "defaultModel": "nai-diffusion-4-5-full"
