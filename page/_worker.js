@@ -409,7 +409,7 @@ async function scanStorage(bucket) {
     for (const [name, prefix, counted] of [
         ['sync', 'rp-sync/v2/', key => key.startsWith(PACKS)],
         ['images', 'rp-images/', key => key.startsWith(IMAGE)],
-        ['videos', H3_JOBS, key => /^rp-h3\/jobs\/[1-9]\d*\/video\.mp4$/.test(key)]
+        ['videos', H3_JOBS, key => /^rp-h3\/jobs\/[A-Za-z0-9_-]{1,64}\/video\.mp4$/.test(key)]
     ]) {
         let bytes = 0, count = 0, cursor;
         for (let i = 0; i < 8; i++) {
@@ -1219,8 +1219,14 @@ async function createH3Job(baseUrl, cardCode, payload, idempotencyKey) {
         replayed: data.replayed === true
     };
 }
+// 任务号早先是整数，现在是一串字母数字：统一当字符串。它会拼进请求地址和 R2 的键，只认这些字符。
+function normalizeJobId(value) {
+    if (Number.isSafeInteger(value) && value > 0) return String(value);
+    return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : "";
+}
 function normalizeJob(job, expectedId) {
-    if (!job || !Number.isSafeInteger(job.id) || job.id <= 0 || expectedId !== undefined && job.id !== expectedId || ![
+    const id = normalizeJobId(job?.id);
+    if (!id || expectedId !== undefined && id !== expectedId || ![
         "pending",
         "running",
         "done",
@@ -1232,7 +1238,7 @@ function normalizeJob(job, expectedId) {
     const string = (value)=>typeof value === "string" ? value : "";
     const number = (value)=>typeof value === "number" && Number.isFinite(value) ? value : null;
     return {
-        id: job.id,
+        id,
         status: job.status,
         preset: string(job.preset),
         workflow_id: string(job.workflow_id),
@@ -1595,7 +1601,8 @@ async function readH3Meta(bucket, id) {
     if (!obj) return null;
     try {
         const meta = await readJson(obj, 65536);
-        return meta?.h3JobId === id ? meta : null;
+        // 老归档里的 h3JobId 是数字，读出来一律换成字符串。
+        return normalizeJobId(meta?.h3JobId) === id ? { ...meta, h3JobId: id } : null;
     } catch {
         return null;
     }
@@ -1817,32 +1824,34 @@ async function deleteH3JobEverywhere(env, base, card, id) {
 
 async function listH3Library(bucket, options = {}) {
     const limit = Math.min(30, Math.max(1, Number.isSafeInteger(options.limit) ? options.limit : 20));
-    const afterCursor = Number.isSafeInteger(options.cursor) && options.cursor > 0 ? options.cursor : null;
+    // 任务号比不出先后：按 meta.json 存进 R2 的时间从新到旧排。游标是上一页最后一条的「时间.任务号」，那条被删了也能接着往后翻。
+    const cursor = /^(\d{1,15})\.([A-Za-z0-9_-]{1,64})$/.exec(options.cursor || '');
+    const newestFirst = (aTime, aId, bTime, bId) => bTime - aTime || (aId < bId ? 1 : aId > bId ? -1 : 0);
     const characterFilter = cleanH3Character(options.character || '');
     const q = String(options.q || '').trim().toLowerCase();
     const mask = typeof options.redact === 'function' ? options.redact : value => value;
-    const metaIds = new Set();
+    const metaTimes = new Map();
     const deletedIds = new Set();
     const videoSizes = new Map();
     let listCursor, totalsTruncated = false;
     for (let page = 0; page < 10; page++) {
         const listed = await list(bucket, H3_JOBS, listCursor, 1000);
         for (const object of listed.objects) {
-            const match = /^rp-h3\/jobs\/([1-9]\d*)\/(meta\.json|deleted|video\.mp4)$/.exec(object.key);
+            const match = /^rp-h3\/jobs\/([A-Za-z0-9_-]{1,64})\/(meta\.json|deleted|video\.mp4)$/.exec(object.key);
             if (!match) continue;
-            const id = Number(match[1]);
-            if (!Number.isSafeInteger(id)) continue;
+            const id = match[1];
             if (match[2] === 'deleted') deletedIds.add(id);
             else if (match[2] === 'video.mp4') videoSizes.set(id, object.size);
-            else if (object.size) metaIds.add(id);
+            else if (object.size) metaTimes.set(id, object.uploaded?.getTime() || 0);
         }
         if (!listed.truncated || !listed.cursor) { listCursor = null; break; }
         listCursor = listed.cursor;
         if (page === 9) totalsTruncated = true;
     }
-    const allIds = [...metaIds].filter(id => !deletedIds.has(id)).sort((a, b) => b - a);
+    const allIds = [...metaTimes.keys()].filter(id => !deletedIds.has(id))
+        .sort((a, b) => newestFirst(metaTimes.get(a), a, metaTimes.get(b), b));
     const totalVideoBytes = allIds.reduce((sum, id) => sum + (videoSizes.get(id) || 0), 0);
-    const eligible = afterCursor ? allIds.filter(id => id < afterCursor) : allIds;
+    const eligible = cursor ? allIds.filter(id => newestFirst(Number(cursor[1]), cursor[2], metaTimes.get(id), id) < 0) : allIds;
     let items, lastScannedId;
     if (!characterFilter && !q) {
         const pageIds = eligible.slice(0, limit);
@@ -1867,15 +1876,15 @@ async function listH3Library(bucket, options = {}) {
             }
         }
     }
-    const hasMore = Boolean(lastScannedId && eligible.some(id => id < lastScannedId));
+    const hasMore = Boolean(lastScannedId && eligible.at(-1) !== lastScannedId);
     return {
-        items: items.map(meta => ({ ...meta, videoBytes: videoSizes.get(meta.h3JobId) ?? meta.videoBytes ?? null })),
+        items: items.map(meta => ({ ...meta, videoBytes: videoSizes.get(meta.h3JobId) ?? meta.videoBytes ?? null, archivedAt: metaTimes.get(meta.h3JobId) })),
         totalCount: allIds.length,
         totalVideoBytes,
         totalsTruncated,
         characters: [...new Set(items.map(meta => cleanH3Character(meta.characterName)).filter(Boolean))].sort(),
         hasMore,
-        nextCursor: hasMore ? lastScannedId : null
+        nextCursor: hasMore ? metaTimes.get(lastScannedId) + '.' + lastScannedId : null
     };
 }
 
@@ -2388,11 +2397,10 @@ async function h3(request, env, ctx, url) {
         if (method === 'GET' && path === '/__h3/api/library') {
             if (!bucket) return reply({ r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0, totalVideoBytes: 0, totalsTruncated: false, characters: [] });
             const rawLimit = Number(url.searchParams.get('limit') || 20);
-            const rawCursor = Number(url.searchParams.get('cursor') || 0);
             const character = url.searchParams.get('character') || '';
             const page = await listH3Library(bucket, {
                 limit: Number.isSafeInteger(rawLimit) && rawLimit > 0 ? rawLimit : 20,
-                cursor: Number.isSafeInteger(rawCursor) && rawCursor > 0 ? rawCursor : null,
+                cursor: url.searchParams.get('cursor') || '',
                 character,
                 q: url.searchParams.get('q') || '',
                 redact
@@ -2434,11 +2442,11 @@ async function h3(request, env, ctx, url) {
 
         if (method === 'POST' && path === '/__h3/api/jobs/batch-delete') {
             const body = await readH3Json(request);
-            if (!Array.isArray(body.ids) || !body.ids.length || !body.ids.every(id => Number.isSafeInteger(id) && id > 0)) {
+            if (!Array.isArray(body.ids) || !body.ids.length || !body.ids.every(id => normalizeJobId(id))) {
                 return errorReply(400, 'invalid_ids', '请选择有效的任务');
             }
             if (body.ids.length > 12) return errorReply(400, 'invalid_ids', '每次最多删除 12 条任务');
-            const ids = [...new Set(body.ids)];
+            const ids = [...new Set(body.ids.map(id => normalizeJobId(id)))];
             const results = await pool(ids, 4, async id => {
                 try {
                     await deleteH3JobEverywhere(env, base, runtimeCard, id);
@@ -2451,9 +2459,9 @@ async function h3(request, env, ctx, url) {
             return reply({ ok: true, deleted: results.filter(item => !item.error).map(item => item.id), failed: results.filter(item => item.error) });
         }
 
-        const jobPath = /^\/__h3\/api\/jobs\/([1-9]\d*)(?:\/(cancel|persist))?$/.exec(path);
-        if (jobPath && Number.isSafeInteger(Number(jobPath[1]))) {
-            const id = Number(jobPath[1]);
+        const jobPath = /^\/__h3\/api\/jobs\/([A-Za-z0-9_-]{1,64})(?:\/(cancel|persist))?$/.exec(path);
+        if (jobPath) {
+            const id = jobPath[1];
             const action = jobPath[2];
             if (method === 'GET' && !action) return reply(await h3ReadJob(env, ctx, base, runtimeCard, id));
             if (method === 'POST' && action === 'cancel') {
@@ -2476,11 +2484,11 @@ async function h3(request, env, ctx, url) {
             }
         }
 
-        const mediaPath = /^\/__h3\/media\/([1-9]\d*)$/.exec(path);
-        if (mediaPath && Number.isSafeInteger(Number(mediaPath[1])) && (method === 'GET' || method === 'HEAD')) {
+        const mediaPath = /^\/__h3\/media\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+        if (mediaPath && (method === 'GET' || method === 'HEAD')) {
             const kind = url.searchParams.get('kind') ?? 'video';
             if (kind !== 'video' && kind !== 'poster') return errorReply(400, 'invalid_media_kind', '媒体类型无效');
-            return await h3ReadMedia(request, bucket, base, runtimeCard, Number(mediaPath[1]), kind, url.searchParams.get('download') === '1', redact);
+            return await h3ReadMedia(request, bucket, base, runtimeCard, mediaPath[1], kind, url.searchParams.get('download') === '1', redact);
         }
         return errorReply(404, 'not_found', '接口不存在');
     } catch (error) {

@@ -1006,6 +1006,10 @@
   const h3TagRe = /h3video###([\s\S]+?)###/g;
   const active = (job) => job.status === "pending" || job.status === "running";
   const mediaPath = (id) => "/__h3/media/" + id;
+  // 任务号早先是整数，现在是一串字母数字：统一当字符串。它比不出先后，新旧看下单时间。
+  const validJobId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+  const newestFirst = (a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")) ||
+    String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
   const isSiteLocked = () => Boolean(document?.querySelector?.(".rp-sync-lock:not(.is-leaving)"));
 
   const localJobs = new Map();
@@ -1602,9 +1606,9 @@
         const history = JSON.parse(localStorage.getItem(key) || "[]");
         if (Array.isArray(history)) {
           for (const job of history) {
-            if (Number.isSafeInteger(job?.id) && job.id > 0 && !localJobs.has(job.id)) {
-              localJobs.set(job.id, job);
-            }
+            // 老记录里的任务号是数字。
+            const id = Number.isSafeInteger(job?.id) && job.id > 0 ? String(job.id) : job?.id;
+            if (validJobId(id) && !localJobs.has(id)) localJobs.set(id, { ...job, id });
           }
         }
       } catch {}
@@ -1612,7 +1616,7 @@
   }
 
   function writeHistory() {
-    const items = Array.from(localJobs.values()).sort((a, b) => b.id - a.id);
+    const items = Array.from(localJobs.values()).sort(newestFirst);
     const kept = items.filter(active).concat(items.filter((job) => !active(job)).slice(0, 60));
     for (const job of localJobs.values()) {
       if (!kept.includes(job)) localJobs.delete(job.id);
@@ -1756,17 +1760,18 @@
     if (append) loadMoreBtn.disabled = true;
     const reqPromise = request("/library?" + qs.toString(), { signal: controller.signal }).then((data) => {
       if (seq !== librarySeq || activeFilter !== libraryFilterChar || query !== libraryQuery) return;
-      const incoming = (data.items || []).filter((item) => Number.isSafeInteger(item.h3JobId) && !libraryDeletes.has(item.h3JobId));
+      const incoming = (data.items || []).filter((item) => validJobId(item.h3JobId) && !libraryDeletes.has(item.h3JobId));
       if (preserveDeepPages) {
         const incomingIds = new Set(incoming.map((item) => item.h3JobId));
-        const minPage1Id = incoming.length ? Math.min(...incoming.map((item) => item.h3JobId)) : null;
+        // 片库按存进 R2 的时间（archivedAt）从新到旧排，第一页管到哪也按它算。
+        const oldestPage1 = incoming.length ? Math.min(...incoming.map((item) => item.archivedAt)) : null;
         if (!data.hasMore) {
           for (const id of [...libraryJobs.keys()]) {
             if (!incomingIds.has(id)) libraryJobs.delete(id);
           }
-        } else if (minPage1Id !== null) {
-          for (const id of [...libraryJobs.keys()]) {
-            if (id >= minPage1Id && !incomingIds.has(id)) libraryJobs.delete(id);
+        } else if (oldestPage1 !== null) {
+          for (const [id, kept] of [...libraryJobs]) {
+            if (kept.archivedAt > oldestPage1 && !incomingIds.has(id)) libraryJobs.delete(id);
           }
         }
       } else if (!append) {
@@ -1782,7 +1787,7 @@
           samplerSteps: item.samplerSteps ?? null,
           interpolate: typeof item.interpolate === "boolean" ? item.interpolate : null,
           ...(item.input ? { input: item.input } : {}),
-          characterName: item.characterName || "", createdAt: item.createdAt
+          characterName: item.characterName || "", createdAt: item.createdAt, archivedAt: item.archivedAt
         });
         if (item.characterName) libraryCharacters.add(item.characterName);
       }
@@ -4091,7 +4096,7 @@
   $("#lib-batch-all").addEventListener("click", () => {
     for (const checkbox of ui.querySelectorAll("#jobs input[type=checkbox]:enabled")) {
       checkbox.checked = true;
-      batchIds.add(Number(checkbox.closest(".job").dataset.jobId));
+      batchIds.add(checkbox.closest(".job").dataset.jobId);
     }
     renderBatchBar();
   });
@@ -4342,7 +4347,7 @@
     let position = container.firstChild;
     const sorted = Array.from(entries.values()).sort((a, b) => {
       if (active(a) !== active(b)) return active(a) ? -1 : 1;
-      return b.id - a.id;
+      return newestFirst(a, b);
     });
     const drafts = sorted.some((job) => job.series) ? readCharacterMap(STORAGE_KEYS.drafts) : {};
     for (const job of sorted) {

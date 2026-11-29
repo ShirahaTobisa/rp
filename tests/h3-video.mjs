@@ -30,7 +30,8 @@ const env = {
   H3_CARD_CODE: "card-secret-123",
   H3_BASE_URL: "https://h3.example"
 };
-const id = 42;
+// 任务号一律是字符串；老数据里的数字任务号（见各处的数字 id）读出来也会变成字符串。
+const id = "42";
 const mediaPath = "/__h3/media/" + id;
 const bytes = new TextEncoder().encode("0123456789");
 
@@ -229,7 +230,14 @@ function makeBucket() {
   }();
 }
 
-async function seedBucket(bucket, jobId = id, characterName = "") {
+// 片库按 meta.json 存进 R2 的时间从新到旧排；测试里把这个时间固定下来，默认和任务号的大小一致。
+const archiveTime = (jobId) => Date.UTC(2026, 9, 1, 0, 1) + Number(jobId) * 1000;
+const libraryCursor = (jobId, time = archiveTime(jobId)) => time + "." + jobId;
+function setArchiveTime(bucket, jobId, time = archiveTime(jobId)) {
+  bucket.objects.get(r2MetaKey(jobId)).uploaded = new Date(time);
+}
+
+async function seedBucket(bucket, jobId = id, characterName = "", archivedAt) {
   const meta = {
     h3JobId: jobId,
     preset: "standard_portrait",
@@ -246,6 +254,7 @@ async function seedBucket(bucket, jobId = id, characterName = "") {
   };
   await bucket.put(r2VideoKey(jobId), bytes, { httpMetadata: { contentType: "video/mp4" } });
   await bucket.put(r2MetaKey(jobId), JSON.stringify(meta));
+  setArchiveTime(bucket, jobId, archivedAt);
   return meta;
 }
 
@@ -920,18 +929,18 @@ test("Worker enforces RP_SYNC_PASSWORD, verifies custom baseUrl+cardCode live, b
   assert.equal(cachedPresets.status, 200);
   assert.equal(presetFetches, countAfterSave);
 
-  // R2 library cursor pagination & characterName filtering.
+  // R2 library cursor pagination & characterName filtering（这三条的 meta 里任务号是数字，即老归档）。
   const page1 = await (await worker.fetch(req(api + "/library?limit=2", { headers: { Cookie: authCookie } }), syncOnlyEnv, ctx)).json();
-  assert.deepEqual(page1.items.map((i) => i.h3JobId), [12, 11]);
+  assert.deepEqual(page1.items.map((i) => i.h3JobId), ["12", "11"]);
   assert.equal(page1.hasMore, true);
-  assert.equal(page1.nextCursor, 11);
+  assert.equal(page1.nextCursor, libraryCursor(11));
   assert.equal(page1.totalCount, 3);
   const page2 = await (await worker.fetch(req(api + "/library?limit=2&cursor=" + page1.nextCursor, { headers: { Cookie: authCookie } }), syncOnlyEnv, ctx)).json();
-  assert.deepEqual(page2.items.map((i) => i.h3JobId), [10]);
+  assert.deepEqual(page2.items.map((i) => i.h3JobId), ["10"]);
   assert.equal(page2.hasMore, false);
 
   const charOnly = await (await worker.fetch(req(api + "/library?character=" + encodeURIComponent("林晚"), { headers: { Cookie: authCookie } }), syncOnlyEnv, ctx)).json();
-  assert.deepEqual(charOnly.items.map((i) => i.h3JobId), [12, 10]);
+  assert.deepEqual(charOnly.items.map((i) => i.h3JobId), ["12", "10"]);
 
   // DELETE /config clears both cookies.
   const cleared = await worker.fetch(req(api + "/config", { method: "DELETE", headers: { Cookie: cookieHeader } }), syncOnlyEnv, ctx);
@@ -948,6 +957,7 @@ test("library totals exclude tombstones and search uses bounded metadata reads w
   }
   const legacy = await seedBucket(bucket, 2, "林晚");
   await bucket.put(r2MetaKey(2), JSON.stringify({ ...legacy, prompt: "Neon rain", videoBytes: 22 }));
+  setArchiveTime(bucket, 2);
   await bucket.delete([r2VideoKey(2)]);
   await bucket.put("rp-h3/jobs/40/deleted", "1");
   await bucket.put(r2VideoKey(41), bytes);
@@ -964,23 +974,23 @@ test("library totals exclude tombstones and search uses bounded metadata reads w
   assert.equal(page.totalCount, 39);
   assert.equal(page.totalVideoBytes, 38 * bytes.length);
   assert.deepEqual(page.characters, ["沈知夏"]);
-  assert.deepEqual(page.items.map((item) => [item.h3JobId, item.videoBytes]), [[39, bytes.length], [38, bytes.length]]);
+  assert.deepEqual(page.items.map((item) => [item.h3JobId, item.videoBytes]), [["39", bytes.length], ["38", bytes.length]]);
 
   gets.mock.resetCalls();
   const first = await get("?q=%20NEON%20");
   assert.deepEqual(first.items, []);
   assert.equal(first.hasMore, true);
-  assert.equal(first.nextCursor, 5);
+  assert.equal(first.nextCursor, libraryCursor(5));
   assert.equal(gets.mock.callCount(), 35);
   const second = await get("?q=neon&cursor=" + first.nextCursor);
-  assert.deepEqual(second.items.map((item) => [item.h3JobId, item.videoBytes]), [[2, 22]]);
+  assert.deepEqual(second.items.map((item) => [item.h3JobId, item.videoBytes]), [["2", 22]]);
   assert.equal(second.totalVideoBytes, page.totalVideoBytes);
   assert.deepEqual(second.characters, ["林晚"]);
   assert.deepEqual((await get("?q=LIN%20WAN")).items.map((item) => item.h3JobId), []);
-  const combined = await get("?character=Lin%20Wan&q=LIN%20WAN&cursor=5");
-  assert.deepEqual(combined.items.map((item) => item.h3JobId), [1]);
+  const combined = await get("?character=Lin%20Wan&q=LIN%20WAN&cursor=" + libraryCursor(5));
+  assert.deepEqual(combined.items.map((item) => item.h3JobId), ["1"]);
   assert.deepEqual(combined.characters, ["Lin Wan"]);
-  assert.deepEqual((await get("?cursor=3")).characters, ["Lin Wan", "林晚"]);
+  assert.deepEqual((await get("?cursor=" + libraryCursor(3))).characters, ["Lin Wan", "林晚"]);
   assert.equal(heads.mock.callCount(), 0);
   assert.equal(lists.mock.callCount(), 6);
   assert.deepEqual(await get("", env), {
@@ -991,7 +1001,7 @@ test("library totals exclude tombstones and search uses bounded metadata reads w
   await bucket.put(r2MetaKey(39), JSON.stringify({ ...legacy, h3JobId: 39, prompt: "秘密雨夜 " + env.H3_CARD_CODE }));
   assert.deepEqual((await get("?q=" + encodeURIComponent(env.H3_CARD_CODE.slice(2, 10)))).items, []);
   const redactedMatch = await get("?q=" + encodeURIComponent("秘密雨夜"));
-  assert.deepEqual(redactedMatch.items.map((item) => item.h3JobId), [39]);
+  assert.deepEqual(redactedMatch.items.map((item) => item.h3JobId), ["39"]);
   assert.equal(redactedMatch.items[0].prompt, "秘密雨夜 [已隐藏]");
 
   // P2-8: R2 扫描达 10 页截断时返回 totalsTruncated: true。
@@ -1032,7 +1042,7 @@ test("batch deletion checks authorization and ID limits, dedupes, and removes R2
   assert.equal(await storage(), 12);
   assert.equal((await run(body(ids))).status, 401);
   assert.equal((await run(withAuth({ ...body(ids), headers: { Origin: "https://other.example" } }))).status, 403);
-  for (const invalid of [null, [], [0], ["1"], [1.5], [Number.MAX_SAFE_INTEGER + 1], [...ids, 13], [...ids, 1]]) {
+  for (const invalid of [null, [], [0], [""], ["../1"], ["a".repeat(65)], [1.5], [Number.MAX_SAFE_INTEGER + 1], [...ids, 13], [...ids, 1]]) {
     assert.equal((await run(withAuth(body(invalid)))).status, 400);
   }
   assert.deepEqual(upstreamDeletes, []);
@@ -1042,8 +1052,8 @@ test("batch deletion checks authorization and ID limits, dedupes, and removes R2
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.ok, true);
-  assert.deepEqual(result.deleted, ids.filter((jobId) => jobId !== 6));
-  assert.deepEqual(result.failed.map((item) => item.id), [6]);
+  assert.deepEqual(result.deleted, ids.filter((jobId) => jobId !== 6).map(String));
+  assert.deepEqual(result.failed.map((item) => item.id), ["6"]);
   assert.match(result.failed[0].error, /500/);
   assert.deepEqual(upstreamDeletes.sort((a, b) => a - b), ids);
   for (const jobId of ids) {
@@ -1052,7 +1062,8 @@ test("batch deletion checks authorization and ID limits, dedupes, and removes R2
   }
   assert.equal(await storage(), 0);
 
-  assert.deepEqual(await (await run(withAuth(body([13, 13])))).json(), { ok: true, deleted: [13], failed: [] });
+  // 数字和字符串两种写法算同一条。
+  assert.deepEqual(await (await run(withAuth(body([13, "13"])))).json(), { ok: true, deleted: ["13"], failed: [] });
   assert.deepEqual(upstreamDeletes.filter((jobId) => jobId === 13), [13]);
 });
 
@@ -1307,6 +1318,10 @@ test("library background poll preserves deep pages, filter switches abort stale 
   let blockFirstAll = false;
   let releaseFirstAll = null;
   let emptyCharMode = false;
+  // 任务号是比不出先后的字母数字串，片库的先后看 archivedAt（存进 R2 的时间）。
+  const archived = (h3JobId, archivedAt) => ({ h3JobId, archivedAt, preset: "standard_portrait", prompt: "p", hasPoster: false, characterName: "林晚", createdAt: "2026-01-01" });
+  let firstPage = [archived("jc21", 2100), archived("ja20", 2000)];
+  const shown = () => [...ui.querySelectorAll("#jobs .job")].map((card) => card.dataset.jobId).sort();
   window.fetch = async (url, init = {}) => {
     const u = new URL(url, origin);
     if (u.pathname === api + "/status") {
@@ -1322,13 +1337,12 @@ test("library background poll preserves deep pages, filter switches abort stale 
         });
       }
       if (emptyCharMode && u.searchParams.get("character") === "林晚") {
-        return Response.json({ r2Enabled: true, items: [], nextCursor: 15, hasMore: true, totalCount: 40 });
+        return Response.json({ r2Enabled: true, items: [], nextCursor: "1500.jd15", hasMore: true, totalCount: 40 });
       }
-      const cursor = Number(u.searchParams.get("cursor") || 0);
-      if (!cursor) {
-        return Response.json({ r2Enabled: true, items: [{ h3JobId: 20, preset: "standard_portrait", prompt: "p20", hasPoster: false, characterName: "林晚", createdAt: "2026-01-01" }], nextCursor: 20, hasMore: true, totalCount: 2 });
+      if (!u.searchParams.get("cursor")) {
+        return Response.json({ r2Enabled: true, items: firstPage, nextCursor: "2000.ja20", hasMore: true, totalCount: 3 });
       }
-      return Response.json({ r2Enabled: true, items: [{ h3JobId: 19, preset: "standard_portrait", prompt: "p19", hasPoster: false, characterName: "林晚", createdAt: "2026-01-01" }], nextCursor: null, hasMore: false, totalCount: 2 });
+      return Response.json({ r2Enabled: true, items: [archived("jb19", 1900)], nextCursor: null, hasMore: false, totalCount: 3 });
     }
     return Response.json({ presets: [portrait, landscape] });
   };
@@ -1341,18 +1355,27 @@ test("library background poll preserves deep pages, filter switches abort stale 
   window.RPH_H3_OPEN("library");
   await settleAddon();
   await settleAddon();
-  assert.equal(ui.querySelectorAll("#jobs .job").length, 1);
+  assert.deepEqual(shown(), ["ja20", "jc21"]);
   $("#load-more").click();
   await settleAddon();
   await settleAddon();
-  assert.equal(ui.querySelectorAll("#jobs .job").length, 2);
+  assert.equal(libQueries.at(-1), "?limit=20&cursor=2000.ja20");
+  assert.deepEqual(shown(), ["ja20", "jb19", "jc21"]);
 
   // 13s later background poll runs: page 2 item must survive!
   now += 13000;
   await timers.findLast((item) => item.ms === 4000).fn();
   await settleAddon();
   await settleAddon();
-  assert.equal(ui.querySelectorAll("#jobs .job").length, 2);
+  assert.deepEqual(shown(), ["ja20", "jb19", "jc21"]);
+
+  // 第一页里的一条在别处被删了：后台刷新后它消失，更早那页的还在。
+  firstPage = [archived("ja20", 2000)];
+  now += 13000;
+  await timers.findLast((item) => item.ms === 4000).fn();
+  await settleAddon();
+  await settleAddon();
+  assert.deepEqual(shown(), ["ja20", "jb19"]);
 
   // Filter switch while unfiltered request is in flight aborts stale request and fetches character query.
   now += 20000;
@@ -2079,7 +2102,7 @@ test("B17 completed cards carry the previous scene into single-clip compilation 
         }
         if (path === api + "/jobs") {
           jobs.push(JSON.parse(init.body));
-          return Response.json({ job: { id: 43, status: "pending" } });
+          return Response.json({ job: { id: "43", status: "pending" } });
         }
         return fetch(url, init);
       };
@@ -2535,9 +2558,9 @@ test("background polling reports completion and failure and the toast opens the 
       win.fetch = (url, init) => {
         const match = /\/jobs\/(\d+)$/.exec(url);
         if (!match) return fetch(url, init);
-        const id = Number(match[1]);
-        const status = jobStates.get(id);
-        return Response.json({ job: { id, status, has_video: status === "done", error: status === "failed" ? "生成超时" : "" } });
+        // 本地存的是老记录（任务号是数字），接口回的任务号是字符串。
+        const status = jobStates.get(Number(match[1]));
+        return Response.json({ job: { id: match[1], status, has_video: status === "done", error: status === "failed" ? "生成超时" : "" } });
       };
     }
   });
@@ -2576,7 +2599,7 @@ test("background polling reports completion and failure and the toast opens the 
 
 test("library character and keyword filters, storage summary and chunked batch deletion work together", async (t) => {
   let archived = Array.from({ length: 13 }, (_, index) => ({
-    h3JobId: index + 2, characterName: "林晚", prompt: "雪夜 " + index, preset: portrait.name
+    h3JobId: String(index + 2), characterName: "林晚", prompt: "雪夜 " + index, preset: portrait.name
   }));
   const queries = [];
   const chunks = [];
@@ -2644,7 +2667,7 @@ test("library character and keyword filters, storage summary and chunked batch d
   await settleAddon();
   assert.equal(confirms.length, 1);
   assert.deepEqual(chunks.map((chunk) => chunk.length), [12, 2]);
-  assert.deepEqual(chunks.flat().sort((a, b) => a - b), Array.from({ length: 14 }, (_, index) => index + 1));
+  assert.deepEqual(chunks.flat().sort((a, b) => a - b), Array.from({ length: 14 }, (_, index) => String(index + 1)));
   assert.equal($("#jobs").children.length, 0);
   assert.equal($("#lib-batch-bar").hidden, true);
   assert.equal($("#lib-stats").hidden, true);
@@ -2691,7 +2714,7 @@ test("fragment handoff resumes after site unlock, unbound R2 hides gallery picke
     setup(win) {
       const fetch = win.fetch;
       win.fetch = (url, init) => new URL(url, origin).pathname === api + "/library"
-        ? Promise.resolve(Response.json({ r2Enabled: true, items: [{ h3JobId: 9, preset: portrait.name, prompt: "p" }], totalCount: 5000, totalVideoBytes: 10485760, totalsTruncated: true, characters: [] }))
+        ? Promise.resolve(Response.json({ r2Enabled: true, items: [{ h3JobId: "9", preset: portrait.name, prompt: "p" }], totalCount: 5000, totalVideoBytes: 10485760, totalsTruncated: true, characters: [] }))
         : fetch(url, init);
     }
   });
@@ -2714,7 +2737,7 @@ test("upscale enforces streaming 64 MiB limit without Content-Length and reuses 
         const path = new URL(url, origin).pathname;
         if (path === api + "/presets") return Response.json({ presets: [portrait, up] });
         if (path === api + "/library") {
-          return Response.json({ r2Enabled: true, items: [{ h3JobId: 42, preset: portrait.name, prompt: "雨夜", characterName: "林晚" }], totalCount: 1, totalVideoBytes: 100, totalsTruncated: false, characters: ["林晚"] });
+          return Response.json({ r2Enabled: true, items: [{ h3JobId: id, preset: portrait.name, prompt: "雨夜", characterName: "林晚" }], totalCount: 1, totalVideoBytes: 100, totalsTruncated: false, characters: ["林晚"] });
         }
         if (path === mediaPath) {
           if (oversizeMode) {
@@ -2742,7 +2765,7 @@ test("upscale enforces streaming 64 MiB limit without Content-Length and reuses 
             failOnce = false;
             return Response.json({ error: { code: "upstream_502", message: "上游超时" } }, { status: 502 });
           }
-          return Response.json({ job: { id: 99, status: "pending", preset: up.name } });
+          return Response.json({ job: { id: "99", status: "pending", preset: up.name } });
         }
         return fetch(url, init);
       };
@@ -3061,4 +3084,149 @@ test("Issue 4: Worker R2 archive persists and restores complete original generat
   assert.match(fresh.$("#ref-videos").textContent, /motion\.mp4/);
   assert.match(fresh.$("#ref-audios").textContent, /voice\.mp3/);
   assert.equal(fresh.$("#notice").textContent, "");
+});
+
+// ---- 任务号是一串字母数字（视频服务现在的写法）；老的整数任务号照样可读 ----
+
+test("string job ids: create, cancel, poll, archive without the missing poster, replay from R2 and delete", async (t) => {
+  const jobId = "j7xk2m9q4t1a";
+  // 照视频服务实际返回的格式写的（任务号是编的）。
+  const running = {
+    id: jobId, status: "running", preset: "standard_portrait", workflow_id: "", prompt: "海边日落", width: 768, height: 1344,
+    seconds: 15.0, sampler_steps: null, interpolate: null, progress: "生成中", error: "", has_video: false, has_poster: false,
+    created_at: "2026-11-29 23:08:34", started_at: "2026-11-29 23:08:34", finished_at: "", client_request_id: "request-1",
+    assets: { images: [], ref_videos: [], ref_audios: [], video: "" }
+  };
+  const bucket = makeBucket();
+  const ctx = makeContext();
+  const testEnv = { ...env, RP_SYNC_R2: bucket };
+  const run = (path, init) => worker.fetch(req(path, withAuth(init)), testEnv, ctx);
+  const jobPath = "/api/v1/jobs/" + jobId;
+  let current = running;
+  t.mock.method(globalThis, "fetch", async (value, init = {}) => {
+    const { host, pathname } = new URL(value);
+    const method = init.method || "GET";
+    if (pathname === "/api/v1/jobs" && method === "POST") return Response.json({ job: running, replayed: false });
+    if (pathname === jobPath + "/cancel") return Response.json({ job: { ...running, status: "cancelled" } });
+    if (pathname === jobPath + "/video") return new Response(bytes, { headers: { "Content-Type": "video/mp4", "Content-Length": "10" } });
+    // 任务写着有封面，跳转过去的文件却是 404。
+    if (pathname === jobPath + "/poster") return new Response(null, { status: 302, headers: { Location: "https://cdn.h3.example/poster.webp" } });
+    if (host === "cdn.h3.example") return new Response(null, { status: 404 });
+    if (pathname === jobPath && method === "DELETE") return new Response(null, { status: 204 });
+    if (pathname === jobPath) return current ? Response.json({ job: current }) : new Response(null, { status: 404 });
+    throw new Error("unexpected upstream request: " + method + " " + value);
+  });
+
+  // 下单。任务号只认整数的时候，这一步报 502「H3 返回的任务数据无效」。
+  const created = await run(api + "/jobs", jsonBody({ preset: running.preset, prompt: running.prompt, characterName: "林晚" }));
+  assert.equal(created.status, 200);
+  assert.equal((await created.json()).job.id, jobId);
+  assert.equal((await (await run(api + "/jobs/" + jobId + "/cancel", jsonBody({}))).json()).job.status, "cancelled");
+
+  // 查进度；出片后在后台存进 R2。
+  const polled = await (await run(api + "/jobs/" + jobId)).json();
+  assert.deepEqual([polled.job.id, polled.job.status, polled.job.progress, polled.storage], [jobId, "running", "生成中", "upstream"]);
+  current = { ...running, status: "done", progress: "", has_video: true, has_poster: true };
+  assert.equal((await (await run(api + "/jobs/" + jobId)).json()).videoUrl, "/__h3/media/" + jobId + "?kind=video");
+  await Promise.all(ctx.pending);
+  const meta = await new Response((await bucket.get(r2MetaKey(jobId))).body).json();
+  assert.deepEqual([meta.h3JobId, meta.characterName, meta.createdAt, meta.hasPoster], [jobId, "林晚", running.created_at, false]);
+  assert.equal(await bucket.head(r2PosterKey(jobId)), null);
+
+  // 视频服务清掉任务后，照样能查、能播，片库和存储统计里也有它。
+  current = null;
+  const saved = await (await run(api + "/jobs/" + jobId)).json();
+  assert.deepEqual([saved.storage, saved.job.id, saved.posterUrl], ["r2", jobId, null]);
+  assert.equal((await (await run(api + "/jobs/" + jobId + "/persist", jsonBody({}))).json()).persisted, true);
+  const clip = await run("/__h3/media/" + jobId + "?kind=video&download=1", { headers: { Range: "bytes=0-1" } });
+  assert.equal(clip.status, 206);
+  assert.equal(clip.headers.get("Content-Disposition"), 'attachment; filename="rph-h3-' + jobId + '.mp4"');
+  assert.equal(await clip.text(), "01");
+  assert.deepEqual((await (await run(api + "/library")).json()).items.map((item) => item.h3JobId), [jobId]);
+  const storage = await (await worker.fetch(req("/api/rp-storage", withAuth({}, env.RP_SYNC_PASSWORD)), testEnv, ctx)).json();
+  assert.equal(storage.breakdown.videos.count, 1);
+
+  // 删除后查不到也播不了；带别的字符的任务号不进路由。
+  assert.deepEqual(await (await run(api + "/jobs/" + jobId, { method: "DELETE" })).json(), { deleted: true });
+  assert.equal((await run(api + "/jobs/" + jobId)).status, 404);
+  assert.equal((await run("/__h3/media/" + jobId)).status, 404);
+  assert.equal((await run(api + "/jobs/..%2Fx")).status, 404);
+});
+
+test("library orders string job ids by archive time, pages past a deleted cursor, and keeps legacy numeric archives usable", async (t) => {
+  const bucket = makeBucket();
+  // 任务号的字母顺序和新旧无关。7 是老归档：meta 里的任务号是数字，存得最早。
+  await seedBucket(bucket, "jbbb", "林晚", archiveTime(500));
+  await seedBucket(bucket, "jaaa", "林晚", archiveTime(400));
+  await seedBucket(bucket, "jsame1", "", archiveTime(300));
+  await seedBucket(bucket, "jsame2", "", archiveTime(300));
+  await seedBucket(bucket, "jccc", "", archiveTime(200));
+  await seedBucket(bucket, 7);
+  const testEnv = { ...env, RP_SYNC_R2: bucket };
+  const ctx = makeContext();
+  const run = (path, init) => worker.fetch(req(path, withAuth(init)), testEnv, ctx);
+  const library = async (query = "") => (await run(api + "/library" + query)).json();
+  const upstreamDeletes = [];
+  t.mock.method(globalThis, "fetch", async (value, init = {}) => {
+    // 视频服务早就不记得这些任务了。
+    if (init.method === "DELETE") upstreamDeletes.push(new URL(value).pathname.split("/").at(-1));
+    return new Response(null, { status: 404 });
+  });
+
+  const first = await library("?limit=2");
+  assert.deepEqual(first.items.map((item) => [item.h3JobId, item.archivedAt]), [["jbbb", archiveTime(500)], ["jaaa", archiveTime(400)]]);
+  assert.deepEqual([first.hasMore, first.nextCursor, first.totalCount], [true, libraryCursor("jaaa", archiveTime(400)), 6]);
+  // 一条一条翻到底：不漏不重，存进来时间相同的两条也一样。
+  let page = await library("?limit=1");
+  const walked = page.items.map((item) => item.h3JobId);
+  while (page.hasMore && walked.length < 10) {
+    page = await library("?limit=1&cursor=" + page.nextCursor);
+    walked.push(...page.items.map((item) => item.h3JobId));
+  }
+  assert.deepEqual(walked, ["jbbb", "jaaa", "jsame2", "jsame1", "jccc", "7"]);
+  assert.deepEqual((await library("?character=" + encodeURIComponent("林晚"))).items.map((item) => item.h3JobId), ["jbbb", "jaaa"]);
+
+  // 老归档：查任务、播放都认它，回出来的任务号是字符串。
+  const legacy = await (await run(api + "/jobs/7")).json();
+  assert.deepEqual([legacy.storage, legacy.job.id, legacy.videoUrl], ["r2", "7", "/__h3/media/7?kind=video"]);
+  assert.equal(await (await run("/__h3/media/7")).text(), "0123456789");
+
+  // 游标指着的那条被删掉后，下一页照样从它后面接着来。
+  assert.deepEqual(await (await run(api + "/jobs/jaaa", { method: "DELETE" })).json(), { deleted: true });
+  const second = await library("?limit=2&cursor=" + first.nextCursor);
+  assert.deepEqual([second.items.map((item) => item.h3JobId), second.hasMore], [["jsame2", "jsame1"], true]);
+
+  // 一次删多条：新旧任务号都认。
+  const removed = await (await run(api + "/jobs/batch-delete", jsonBody({ ids: ["jbbb", "jccc", 7] }))).json();
+  assert.deepEqual(removed, { ok: true, deleted: ["jbbb", "jccc", "7"], failed: [] });
+  assert.deepEqual(upstreamDeletes.sort(), ["7", "jaaa", "jbbb", "jccc"]);
+  assert.deepEqual((await library()).items.map((item) => item.h3JobId), ["jsame2", "jsame1"]);
+});
+
+test("stored job records: legacy numeric ids become strings and cards sort by creation time, not by id", async (t) => {
+  const requests = [];
+  const { ui, window } = await openAddon(t, {
+    initialTab: "library",
+    fetchChat: (url, init) => {
+      requests.push(init.method + " " + new URL(url, origin).pathname);
+      return Response.json({ deleted: true });
+    },
+    setup(win) {
+      win.confirm = () => true;
+      win.localStorage.setItem("rph-h3-jobs-v2", JSON.stringify([
+        // 老记录：任务号是数字。
+        { id: 7, status: "done", prompt: "旧", createdAt: "2026-11-01 08:00:00" },
+        { id: "j7xk2m9q4t1a", status: "done", prompt: "新一", createdAt: "2026-11-29 23:08:34" },
+        { id: "j0000000000a", status: "done", prompt: "新二", createdAt: "2026-11-30 09:00:00" },
+        { id: "../x", status: "done" }, { id: 0, status: "done" }, null
+      ]));
+    }
+  });
+  const cards = () => [...ui.querySelectorAll("#jobs .job")].map((card) => card.dataset.jobId);
+  assert.deepEqual(cards(), ["j0000000000a", "j7xk2m9q4t1a", "7"]);
+  [...ui.querySelectorAll('[data-job-id="7"] button')].find((button) => button.textContent === "删除").click();
+  await settleAddon();
+  assert.deepEqual(requests, ["DELETE " + api + "/jobs/7"]);
+  assert.deepEqual(cards(), ["j0000000000a", "j7xk2m9q4t1a"]);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("rph-h3-jobs-v2")).map((job) => job.id), ["j0000000000a", "j7xk2m9q4t1a"]);
 });
