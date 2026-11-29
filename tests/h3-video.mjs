@@ -838,3 +838,85 @@ test("Worker /config rejects non-H3 200 JSON and DELETE cleans R2 archive even i
   assert.equal(del.status, 200);
   assert.equal(await bucket.head(r2VideoKey(77)), null);
 });
+
+test("Security: custom baseUrl never leaks env.H3_CARD_CODE and blocks siteOrigin self-loop", async (t) => {
+  const ctx = makeContext();
+  const testEnv = { RP_SYNC_PASSWORD: "pw", H3_CARD_CODE: "SUPER-SECRET-ENV-CARD", H3_BASE_URL: "https://h3.coolhs.com" };
+  let outboundCalls = 0;
+  let lastAuth = "";
+  let lastHost = "";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    outboundCalls++;
+    lastHost = new URL(url).hostname;
+    lastAuth = init?.headers?.Authorization || "";
+    return Response.json({ presets: [{ name: "standard_portrait", family: "recipe", available: true, durations: [15] }] });
+  });
+
+  // 1) /config with custom baseUrl and no cardCode must fail 400 with zero outbound calls.
+  const stealAttempt = await worker.fetch(
+    req(api + "/config", withAuth(jsonBody({ baseUrl: "https://attacker.example" }), "pw")),
+    testEnv, ctx
+  );
+  assert.equal(stealAttempt.status, 400);
+  assert.equal(outboundCalls, 0);
+  assert.equal(stealAttempt.headers.get("Set-Cookie"), null);
+
+  // 2) Forged __h3_base cookie without __h3_card must NOT use env.H3_CARD_CODE on status/presets/media.
+  const forgedInit = withAuth({ headers: { Cookie: "__h3_base=" + encodeURIComponent("https://attacker.example") } }, "pw");
+  const forgedStatus = await (await worker.fetch(req(api + "/status", forgedInit), testEnv, ctx)).json();
+  assert.equal(forgedStatus.cardConfigured, false);
+  assert.equal(forgedStatus.cardSource, "none");
+  assert.equal((await worker.fetch(req(api + "/presets", forgedInit), testEnv, ctx)).status, 503);
+  assert.equal((await worker.fetch(req(mediaPath, forgedInit), testEnv, ctx)).status, 503);
+  assert.equal(outboundCalls, 0);
+
+  // 3) siteOrigin self-loop is rejected by /config.
+  const selfLoop = await worker.fetch(
+    req(api + "/config", withAuth(jsonBody({ baseUrl: origin, cardCode: "user-card" }), "pw")),
+    testEnv, ctx
+  );
+  assert.equal(selfLoop.status, 400);
+  assert.equal(outboundCalls, 0);
+
+  // 4) User with own cookie card can still change custom baseUrl without leaking env.H3_CARD_CODE.
+  const ownInit = withAuth({
+    ...jsonBody({ baseUrl: "https://custom-mirror.example" }),
+    headers: { "Content-Type": "application/json", Cookie: "__h3_card=user-own-card" }
+  }, "pw");
+  const okSwitch = await worker.fetch(req(api + "/config", ownInit), testEnv, ctx);
+  assert.equal(okSwitch.status, 200);
+  assert.equal(outboundCalls, 1);
+  assert.equal(lastHost, "custom-mirror.example");
+  assert.equal(lastAuth, "Bearer user-own-card");
+});
+
+test("Frontend refuses saving a custom baseUrl without cardCode when currently using server default card", async (t) => {
+  const { $, calls, window } = await openAddon(t, {
+    cardConfigured: true,
+    setup(win) {
+      const origFetch = win.fetch;
+      win.fetch = async (url, init) => {
+        const p = new URL(url, origin).pathname;
+        if (p === api + "/status") {
+          return Response.json({
+            authRequired: false, authenticated: true, cardConfigured: true, cardSource: "server",
+            baseUrl: "https://h3.coolhs.com", defaultBaseUrl: "https://h3.coolhs.com",
+            serverCardConfigured: true, r2Enabled: true, addonVersion: ADDON_VERSION
+          });
+        }
+        return origFetch(url, init);
+      };
+    }
+  });
+  await settleAddon();
+  window.RPH_H3_OPEN("compose");
+  await settleAddon();
+  $("#edit-conn").click();
+  $("#h3-base-url").value = "https://other-mirror.example";
+  $("#h3-card-code").value = "";
+  const beforeConfigCalls = calls.filter((c) => c.path === api + "/config").length;
+  $("#save-conn").click();
+  await settleAddon();
+  assert.equal(calls.filter((c) => c.path === api + "/config").length, beforeConfigCalls);
+  assert.match($("#notice").textContent, /自定义 H3 接口地址/);
+});

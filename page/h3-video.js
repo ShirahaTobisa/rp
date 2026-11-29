@@ -1020,8 +1020,11 @@
   async function saveConnection() {
     const baseUrl = baseUrlInput.value.trim();
     const cardCode = cardInput.value.trim();
-    if (!cardCode && !status?.cardConfigured) {
-      showNotice("请先粘贴 H3 卡密。", true);
+    const defaultBase = status?.defaultBaseUrl || "https://h3.coolhs.com";
+    const norm = (u) => u.replace(/\/+$/, "").replace(/\/(?:api\/v1|v1)$/i, "").toLowerCase();
+    const switchingToCustom = Boolean(baseUrl && norm(baseUrl) !== norm(defaultBase));
+    if (!cardCode && (!status?.cardConfigured || (switchingToCustom && status?.cardSource !== "local"))) {
+      showNotice(switchingToCustom ? "使用自定义 H3 接口地址时请填写对应的 H3 卡密。" : "请先粘贴 H3 卡密。", true);
       cardInput.focus();
       return;
     }

@@ -711,7 +711,12 @@ class H3ApiError extends Error {
     }
 }
 function normalizeH3BaseUrl(raw) {
-    const url = new URL(raw?.trim() || DEFAULT_H3_BASE_URL);
+    let url;
+    try {
+        url = new URL(raw?.trim() || DEFAULT_H3_BASE_URL);
+    } catch {
+        throw new H3ApiError(503, "invalid_h3_config", "H3 服务地址配置无效");
+    }
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
         throw new H3ApiError(503, "invalid_h3_config", "H3 服务地址配置无效");
     }
@@ -1814,12 +1819,20 @@ function requireH3Card(card) {
     return card;
 }
 
-function validateUserH3BaseUrl(raw) {
+function validateUserH3BaseUrl(raw, siteOrigin = '') {
     const text = String(raw || '').trim();
     if (!text) return '';
+    let parsed;
     try {
-        const parsed = assertSafeExternalImageUrl(text);
+        parsed = assertSafeExternalImageUrl(text);
         if (parsed.search || parsed.hash) throw new Error();
+    } catch {
+        throw new H3ApiError(400, 'invalid_base_url', 'H3 接口地址需为有效的公网 HTTPS 域名');
+    }
+    if (siteOrigin && parsed.origin === siteOrigin) {
+        throw new H3ApiError(400, 'invalid_base_url', '不能将当前站点地址作为 H3 接口地址');
+    }
+    try {
         return normalizeH3BaseUrl(parsed.href);
     } catch {
         throw new H3ApiError(400, 'invalid_base_url', 'H3 接口地址需为有效的公网 HTTPS 域名');
@@ -1836,11 +1849,9 @@ async function h3(request, env, ctx, url) {
     const rawCookieBase = readH3Cookie(request, H3_BASE_COOKIE);
     let cookieBase = '';
     if (rawCookieBase) {
-        try { cookieBase = validateUserH3BaseUrl(rawCookieBase); } catch { cookieBase = ''; }
+        try { cookieBase = validateUserH3BaseUrl(rawCookieBase, origin); } catch { cookieBase = ''; }
     }
-    const card = cookieCard || envCard;
-    const cardSource = cookieCard ? 'local' : envCard ? 'server' : 'none';
-    let redact = h3Redactor(env, card);
+    let redact = h3Redactor(env, cookieCard || envCard);
     const reply = (value, status = 200, cookies) => {
         const headers = new Headers({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         for (const item of Array.isArray(cookies) ? cookies : cookies ? [cookies] : []) {
@@ -1866,11 +1877,14 @@ async function h3(request, env, ctx, url) {
         if (method === 'GET' && path === '/__h3/api/status') {
             const authed = await h3Authorized(request, h3Pass, origin);
             const defaultBaseUrl = authed ? await resolveDefaultBase().catch(() => DEFAULT_H3_BASE_URL) : DEFAULT_H3_BASE_URL;
+            const hasCustomBase = Boolean(cookieBase && cookieBase !== defaultBaseUrl);
+            const statusCard = hasCustomBase ? cookieCard : (cookieCard || envCard);
+            const statusSource = cookieCard ? 'local' : (!hasCustomBase && envCard) ? 'server' : 'none';
             return reply({
                 authRequired: Boolean(h3Pass),
                 authenticated: authed,
-                cardConfigured: Boolean(card),
-                cardSource,
+                cardConfigured: Boolean(statusCard),
+                cardSource: statusSource,
                 baseUrl: authed ? (cookieBase || defaultBaseUrl) : DEFAULT_H3_BASE_URL,
                 defaultBaseUrl,
                 serverCardConfigured: Boolean(envCard),
@@ -1917,10 +1931,14 @@ async function h3(request, env, ctx, url) {
             if (nextCard && (nextCard.length > 512 || /[\r\n\0]/.test(nextCard))) {
                 return errorReply(400, 'invalid_card', '卡密格式无效');
             }
-            const effectiveCard = nextCard || card;
-            if (!effectiveCard) return errorReply(400, 'invalid_card', '请填写 H3 卡密');
-            const validatedBase = body.baseUrl !== undefined ? validateUserH3BaseUrl(body.baseUrl) : cookieBase;
+            const validatedBase = body.baseUrl !== undefined ? validateUserH3BaseUrl(body.baseUrl, origin) : cookieBase;
             const effectiveBase = validatedBase || defaultBaseUrl;
+            const isCustomBase = effectiveBase !== defaultBaseUrl;
+            // 严禁把服务端环境变量 H3_CARD_CODE 发往用户自定义域名。
+            const effectiveCard = isCustomBase ? (nextCard || cookieCard) : (nextCard || cookieCard || envCard);
+            if (!effectiveCard) {
+                return errorReply(400, 'invalid_card', isCustomBase ? '使用自定义 H3 接口地址时请填写对应的 H3 卡密' : '请填写 H3 卡密');
+            }
             redact = h3Redactor(env, effectiveCard);
             let verified;
             try {
@@ -1959,12 +1977,15 @@ async function h3(request, env, ctx, url) {
         }
 
         const base = cookieBase || defaultBaseUrl;
+        const hasCustomBase = base !== defaultBaseUrl;
+        const runtimeCard = hasCustomBase ? cookieCard : (cookieCard || envCard);
+        redact = h3Redactor(env, runtimeCard);
         if (method === 'GET' && path === '/__h3/api/presets') {
             const fresh = url.searchParams.get('fresh') === '1';
-            return reply(await fetchH3Presets(base, requireH3Card(card), env, fresh));
+            return reply(await fetchH3Presets(base, requireH3Card(runtimeCard), env, fresh));
         }
         if (method === 'POST' && path === '/__h3/api/uploads') {
-            return reply(await uploadH3Reference(request, base, requireH3Card(card), origin));
+            return reply(await uploadH3Reference(request, base, requireH3Card(runtimeCard), origin));
         }
         if (method === 'POST' && path === '/__h3/api/jobs') {
             const body = await readH3Json(request);
@@ -1973,7 +1994,7 @@ async function h3(request, env, ctx, url) {
                 return errorReply(400, 'invalid_idempotency_key', '任务防重复标识无效');
             }
             const characterName = cleanH3Character(body.characterName || '');
-            const created = await createH3Job(base, requireH3Card(card), buildH3JobPayload(body), key || crypto.randomUUID());
+            const created = await createH3Job(base, requireH3Card(runtimeCard), buildH3JobPayload(body), key || crypto.randomUUID());
             if (bucket && characterName) {
                 background(ctx, bucket.put(h3Keys(created.job.id).ctx, JSON.stringify({ characterName }), {
                     httpMetadata: { contentType: 'application/json; charset=utf-8' }
@@ -1986,26 +2007,26 @@ async function h3(request, env, ctx, url) {
         if (jobPath && Number.isSafeInteger(Number(jobPath[1]))) {
             const id = Number(jobPath[1]);
             const action = jobPath[2];
-            if (method === 'GET' && !action) return reply(await h3ReadJob(bucket, ctx, base, card, id));
+            if (method === 'GET' && !action) return reply(await h3ReadJob(bucket, ctx, base, runtimeCard, id));
             if (method === 'POST' && action === 'cancel') {
                 if (bucket && await isH3Deleted(bucket, id)) throw h3Deleted();
-                return reply({ job: await cancelH3Job(base, requireH3Card(card), id) });
+                return reply({ job: await cancelH3Job(base, requireH3Card(runtimeCard), id) });
             }
             if (method === 'POST' && action === 'persist') {
                 if (!bucket) return errorReply(400, 'r2_disabled', '未绑定 R2 存储桶');
                 if (await isH3Deleted(bucket, id)) throw h3Deleted();
                 const saved = await readH3Meta(bucket, id);
                 if (saved) return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));
-                const job = await getH3Job(base, requireH3Card(card), id);
+                const job = await getH3Job(base, requireH3Card(runtimeCard), id);
                 if (job.status !== 'done' || !job.has_video) return errorReply(400, 'job_not_ready', '任务尚未生成可保存的成片');
                 const body = await readH3Json(request).catch(() => ({}));
-                return reply(h3JobDetails(job, await persistH3Job(bucket, base, card, job, cleanH3Character(body?.characterName || ''))));
+                return reply(h3JobDetails(job, await persistH3Job(bucket, base, runtimeCard, job, cleanH3Character(body?.characterName || ''))));
             }
             if (method === 'DELETE' && !action) {
                 if (bucket) await deleteH3JobFromR2(bucket, id);
-                if (card || !bucket) {
+                if (runtimeCard || !bucket) {
                     try {
-                        await deleteH3Job(base, requireH3Card(card), id);
+                        await deleteH3Job(base, requireH3Card(runtimeCard), id);
                     } catch (error) {
                         if (!(bucket && error instanceof H3ApiError && error.code === 'h3_auth_failed')) throw error;
                     }
@@ -2018,7 +2039,7 @@ async function h3(request, env, ctx, url) {
         if (mediaPath && Number.isSafeInteger(Number(mediaPath[1])) && (method === 'GET' || method === 'HEAD')) {
             const kind = url.searchParams.get('kind') ?? 'video';
             if (kind !== 'video' && kind !== 'poster') return errorReply(400, 'invalid_media_kind', '媒体类型无效');
-            return await h3ReadMedia(request, bucket, base, card, Number(mediaPath[1]), kind, url.searchParams.get('download') === '1', redact);
+            return await h3ReadMedia(request, bucket, base, runtimeCard, Number(mediaPath[1]), kind, url.searchParams.get('download') === '1', redact);
         }
         return errorReply(404, 'not_found', '接口不存在');
     } catch (error) {
