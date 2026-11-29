@@ -573,7 +573,8 @@
         const character = readCharacterProfile();
         const userProfile = readUserProfile();
         const worldInfo = readWorldInfo();
-        if (!Array.isArray(history) || !history.length) return { character, user: userProfile, worldInfo, messages: [], total: 0, hasEarlier: false };
+        const branchId = String(get('currentStoryBranch')?.id || '');
+        if (!Array.isArray(history) || !history.length) return { character, user: userProfile, worldInfo, branchId, messages: [], total: 0, hasEarlier: false };
         const all = [];
         for (let i = 0; i < history.length; i++) {
             const item = history[i];
@@ -600,7 +601,7 @@
                 hasEarlier = all.length > cap;
             }
         }
-        return { character, user: userProfile, worldInfo, messages: slice, total: all.length, hasEarlier };
+        return { character, user: userProfile, worldInfo, branchId, messages: slice, total: all.length, hasEarlier };
     }
     const h3Preset = {
         name: H3_PRESET_NAME,

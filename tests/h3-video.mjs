@@ -474,7 +474,7 @@ test("B09 keeps a short truncated draft, continues the full protocol, and preser
 test("B08 extracts visual status from Vue and DOM turns without sending game stats as story", async (t) => {
   const raw = '<think><div class="status">当前地点：私密推理</div></think>' +
     '<div class="quest-hud"><b>状态栏</b> 当前地点：雨夜码头 服装状态：湿透的外套 好感度：99' +
-    '<div>隐藏状态：private variable</div></div>\n天气：小雨\n天气: 小雨\n体力：85\n她解开缆绳。';
+    '<div>隐藏状态：private variable</div></div>\n天气：小雨\n天气: 小雨\n体力：85\n她在 R&amp;D 码头解开缆绳。';
   for (const live of [true, false]) {
     const turn = { index: 1, role: "assistant", speaker: "角色", content: raw };
     const { $, clickMessage, calls } = await openAddon(t, {
@@ -484,12 +484,12 @@ test("B08 extracts visual status from Vue and DOM turns without sending game sta
     });
     clickMessage(".message-action-bar");
     await settleAddon();
-    assert.equal($("#prompt").value, "她解开缆绳。");
+    assert.equal($("#prompt").value, "她在 R&D 码头解开缆绳。");
     $("#compile").click();
     await settleAddon();
     const input = JSON.parse(calls.at(-1).init.body).messages[1].content;
     assert.match(input, /<当前场景与服装状态>\n当前地点：雨夜码头\n服装状态：湿透的外套\n天气：小雨\n\n/);
-    assert.match(input, /<本次必须忠实拍摄的原文>\n\[角色\] 她解开缆绳。\n\n/);
+    assert.match(input, /<本次必须忠实拍摄的原文>\n\[角色\] 她在 R&D 码头解开缆绳。\n\n/);
     assert.doesNotMatch(input, /好感度|隐藏状态|private variable|体力|私密推理/);
   }
 });
@@ -648,18 +648,16 @@ test("B01 selects individual RP-Hub presets and caps their combined compiler inp
 });
 
 test("B13 sends optional vision in a single request, abbreviates images in debug, and explains HTTP 400/422", async (t) => {
-  const key = "rp-images/characters/林晚/photo";
-  const imageUrl = origin + "/image/api/image?key=" + encodeURIComponent(key);
+  const urls = Array.from({ length: 5 }, (_, index) => origin + "/reference-" + (index + 1) + ".png");
   const encoded = "data:image/jpeg;base64," + "A".repeat(2048);
-  let decodes = 0;
+  const decodes = [];
   let responseStatus = 200;
-  const { $, window, calls } = await openAddon(t, {
-    url: origin + "/#" + new URLSearchParams({ h3Image: key, h3Char: "林晚" }),
+  const { $, window, calls, clickMessage } = await openAddon(t, {
+    html: message('<div class="markdown-body">码头' + urls.map((url) => '<img src="' + url + '">').join("") + '</div>'),
     initialTab: null,
     setup(win) {
       win.HTMLImageElement.prototype.decode = async function () {
-        decodes++;
-        assert.equal(this.src, imageUrl);
+        decodes.push(this.src);
         Object.defineProperties(this, { naturalWidth: { value: 1600 }, naturalHeight: { value: 900 } });
       };
       win.HTMLCanvasElement.prototype.getContext = function () {
@@ -672,35 +670,42 @@ test("B13 sends optional vision in a single request, abbreviates images in debug
     },
     fetchChat() { return responseStatus === 200 ? chatReply("她沿着栏杆走向码头。") : new Response(null, { status: responseStatus }); }
   });
+  clickMessage(".message-action-bar");
+  await settleAddon();
   const chatCalls = () => calls.filter(({ url }) => url === chatEndpoint);
   const lastContent = () => JSON.parse(chatCalls().at(-1).init.body).messages[1].content;
   const compile = async () => { $("#compile").click(); await settleAddon(); };
 
   assert.equal($("#opt-vision").checked, false);
+  assert.match($("#opt-vision").parentElement.textContent, /同次请求最多附带前 4 张参考图/);
   await compile();
   assert.equal(chatCalls().length, 1);
   assert.equal(typeof lastContent(), "string");
-  assert.equal(decodes, 0);
+  assert.equal(decodes.length, 0);
 
   $("#opt-vision").click();
   assert.equal(JSON.parse(window.localStorage.getItem("rph-h3-compile-prefs-v2")).vision, true);
   await compile();
   assert.equal(chatCalls().length, 2);
   const [text, label, image] = lastContent();
-  assert.equal(lastContent().length, 3);
+  assert.equal(lastContent().length, 9);
+  assert.deepEqual(decodes, urls.slice(0, 4));
+  assert.equal(lastContent().filter(({ type }) => type === "image_url").length, 4);
   assert.equal(text.type, "text");
-  assert.match(text.text, /<人物与参考图映射>.*@图片1/s);
-  assert.deepEqual(label, { type: "text", text: "参考图 @图片1（构图插图）：" });
+  assert.match(text.text, /<人物与参考图映射>.*@图片1.*@图片5/s);
+  assert.deepEqual(label, { type: "text", text: "参考图 @图片1（场景环境）：" });
   assert.deepEqual(image, { type: "image_url", image_url: { url: encoded } });
   const debugImage = JSON.parse($("#debug-payload").textContent).body.messages[1].content[2];
   assert.equal(debugImage.image_url.url, "data:image/jpeg;base64,<" + encoded.length + " chars>");
   assert.equal($("#debug-payload").textContent.includes(encoded), false);
+  assert.match($("#debug-meta").textContent, /附图：@图片1、@图片2、@图片3、@图片4（共 5 张，第 5 张起仅传文字映射）/);
+  assert.match($("#notice").textContent, /分镜已生成.*第 5 张起仅传文字映射/);
 
   window.HTMLImageElement.prototype.decode = async () => { throw new Error("unreadable image"); };
   for (const status of [400, 422]) {
     responseStatus = status;
     await compile();
-    assert.equal(lastContent()[2].image_url.url, imageUrl);
+    assert.equal(lastContent()[2].image_url.url, urls[0]);
     assert.match($("#notice").textContent, /请取消勾选「让分镜模型看图」或切换支持视觉的模型/);
   }
   assert.equal(chatCalls().length, 4);
@@ -1132,6 +1137,35 @@ test("H3 job routes create with characterName, poll with waitUntil, cancel, fall
   assert.deepEqual((await (await run(api + "/library")).json()).items, []);
 });
 
+test("R2 persists the longest prompt prefix that fits the serialized 64 KiB metadata limit", async (t) => {
+  const prompt = ("\u0001".repeat(8) + '"\\\n中😀').repeat(1125);
+  const bucket = makeBucket();
+  await bucket.put(r2VideoKey(id), bytes);
+  const ctx = makeContext();
+  const run = (path, init) => worker.fetch(req(api + path, withAuth(init)), { ...env, RP_SYNC_R2: bucket }, ctx);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.match(url, /\/jobs\/42$/);
+    return Response.json({ job: { id, status: "done", has_video: true, preset: portrait.name, prompt } });
+  });
+
+  const persisted = await run("/jobs/42/persist", jsonBody({}));
+  assert.equal(persisted.status, 200);
+  const stored = await bucket.get(r2MetaKey(id));
+  const json = await new Response(stored.body).text();
+  const meta = JSON.parse(json);
+  assert.ok(prompt.length >= 13_000 && Buffer.byteLength(JSON.stringify({ ...meta, prompt })) > 65536);
+  assert.ok(stored.size <= 65536 && stored.size === Buffer.byteLength(json));
+  assert.ok(prompt.startsWith(meta.prompt));
+  assert.doesNotMatch(meta.prompt, /[\uD800-\uDBFF]$/);
+  const next = String.fromCodePoint(prompt.codePointAt(meta.prompt.length));
+  assert.ok(Buffer.byteLength(JSON.stringify({ ...meta, prompt: meta.prompt + next })) > 65536);
+  assert.equal((await persisted.json()).job.prompt, meta.prompt);
+  const detail = await (await run("/jobs/42")).json();
+  assert.equal(detail.storage, "r2");
+  assert.equal(detail.job.prompt, meta.prompt);
+  assert.equal((await (await run("/library")).json()).items[0].prompt, meta.prompt);
+});
+
 test("deleting during a background save prevents the R2 job and media from reappearing", async (t) => {
   const bucket = makeBucket();
   const ctx = makeContext();
@@ -1389,14 +1423,25 @@ test("re-compile keeps the source clean, previous dialogue is unique, and preset
   assert.match(chatBodies[0].messages[1].content, /<本次必须忠实拍摄的原文>\n\[阿明\] 我转身握住门把手。\n\n\[林晚\]/);
   assert.doesNotMatch(chatBodies[0].messages[1].content, /<前情状态|999|隐藏状态/);
 
-  // Clearing the selection uses the legacy scene context again on re-compile.
-  $("#dlg-clear").click();
+  $("#dlg-only-cur").click();
   $("#opt-dialogue").value = "silent";
   $("#compile").click();
   await settleAddon();
   assert.match(chatBodies[1].messages[0].content, /Silent mode:/);
   assert.match(chatBodies[1].messages[1].content, /<前情状态[^\n]+\n\[阿明\] 我转身握住门把手。\n\n<本次必须忠实拍摄的原文>\n\[林晚\]/);
   assert.doesNotMatch(chatBodies[1].messages[1].content, /第一版带对白的分镜|999|隐藏状态/);
+
+  for (const clear of [$("#dlg-clear"), $('[data-dlg-index="1"]')]) {
+    $("#dlg-only-cur").click();
+    clear.click();
+    $("#prompt").value = "一艘新船驶进港口。";
+    $("#prompt").dispatchEvent(new window.Event("input"));
+    $("#compile").click();
+    await settleAddon();
+    const input = chatBodies.at(-1).messages[1].content;
+    assert.match(input, /<本次必须忠实拍摄的原文>\n一艘新船驶进港口。\n/);
+    assert.doesNotMatch(input, /前情状态|门把手|别走|999|隐藏状态/);
+  }
 
   // Attach ref video on portrait (maxRefVideos: 2), then switch to noVidPreset (maxRefVideos: 0).
   const vidInput = $("#ref-video-input");
@@ -1424,11 +1469,12 @@ test("multi-dialogue picker pages by index and compiles only selected dialogue i
   turns[10].content = "长".repeat(10_500);
   turns[36].content = '<div class="status-panel"><div>隐藏状态</div></div><think>私密推理</think>' + turns[36].content;
   const historyCalls = [];
+  let branchId = "main";
   const externalMock = { h3Context: {
     history(anchor, limit, before) {
       historyCalls.push([anchor, limit, before]);
       const end = before ?? turns.length;
-      return { character, user, worldInfo, messages: turns.slice(Math.max(0, end - limit), end), hasEarlier: end > limit };
+      return { character, user, worldInfo, branchId, messages: turns.slice(Math.max(0, end - limit), end), hasEarlier: end > limit };
     }
   } };
   const html = [
@@ -1519,9 +1565,25 @@ test("multi-dialogue picker pages by index and compiles only selected dialogue i
   assert.deepEqual(indexes(true), [35]);
   $("#dlg-clear").click();
   $('[data-dlg-index="10"]').click();
+  $('[data-dlg-index="0"]').click();
+  $("dialog").close();
+  window.RPH_H3_OPEN("compose");
+  await settleAddon();
+  assert.deepEqual(indexes(true), [0, 10]);
+  assert.equal(indexes()[0], 0);
+  assert.equal($("#dlg-load-more").hidden, true);
+  $('[data-dlg-index="0"]').click();
   const long = (await compile()).source;
   assert.equal(long.length, 10_000);
   assert.match(long, /^\[林晚\] 长+$/);
+
+  branchId = "alternate";
+  $("dialog").close();
+  window.RPH_H3_OPEN("compose");
+  await settleAddon();
+  assert.deepEqual(indexes(true), []);
+  assert.equal(indexes()[0], 7);
+  assert.equal($("#dlg-load-more").hidden, false);
 });
 
 test("sidebar loads recent dialogue and the Subject Bible restores and gates improvisation context", async (t) => {
@@ -1707,6 +1769,36 @@ test("B03/B05 visual profile binds gallery slots per variant, maps characters, a
   assert.equal(reopened.$("#profile-auto-load").checked, true);
   assert.equal(reopened.$("#profile-variant").value, variantId);
   assert.deepEqual([...reopened.ui.querySelectorAll("#refs img")].map((img) => img.src), urls);
+});
+
+test("three-view slot picks use the first public reference when the gallery endpoint returns 404", async (t) => {
+  const character = "林晚";
+  const key = "rp-images/characters/林晚/" + "c".repeat(64);
+  let galleryCalls = 0;
+  const { $, window } = await openAddon(t, {
+    url: origin + "/#" + new URLSearchParams({ h3Image: key, h3Char: character }),
+    initialTab: null,
+    setup(win) {
+      const fetch = win.fetch;
+      win.fetch = (url, init) => {
+        if (url !== "/image/api/library") return fetch(url, init);
+        galleryCalls++;
+        return Response.json({}, { status: 404 });
+      };
+    }
+  });
+  const ref = { url: $("#refs img").src };
+  const slots = () => JSON.parse(window.localStorage.getItem(VISUAL_PROFILES_KEY))[character].variants[0].slots;
+  $('[data-slot-pick="front"]').click();
+  assert.equal($("#gallery-picker").hidden, false);
+  await settleAddon();
+  assert.equal($("#gallery-picker").hidden, true);
+  assert.deepEqual(slots().front, ref);
+  assert.match($("#notice").textContent, /图库不可用，已绑定当前第一张公网参考图/);
+  $('[data-slot-pick="side"]').click();
+  assert.deepEqual(slots().side, ref);
+  assert.equal($("#gallery-picker").hidden, true);
+  assert.equal(galleryCalls, 1);
 });
 
 test("highlighted text stays locked while browsing and releases when choosing a turn or restoring the whole message", async (t) => {
@@ -2062,7 +2154,93 @@ test("B17 completed cards carry the previous scene into single-clip compilation 
   assert.match($('[data-job-id="43"]').textContent, /排队中/);
 });
 
-test("60s relay uses an editable beat sheet, restores the split draft and continues from the completed tail frame", async (t) => {
+test("loading full and split Parts selects compatible fixed durations and rejects a missing duration", async (t) => {
+  const front = directorUnit("Front", "A woman in a white coat.", "She opens the gate.");
+  const rear = directorUnit("Rear", "A woman in a white coat.", "She walks into the yard.");
+  const part = front + "\n---------\n" + rear;
+  const fixedLandscape = { ...landscape, durations: [30] };
+  const fixedPortrait = { ...portrait, name: "fixed_30_portrait", defaultSeconds: 30, durations: [30] };
+  for (const has30s of [true, false]) {
+    const { $, ui, window, calls } = await openAddon(t, {
+      setup(win) {
+        const fetch = win.fetch;
+        win.fetch = (url, init) => url === api + "/presets"
+          ? Response.json({ presets: has30s ? [portrait, fixedLandscape, fixedPortrait] : [portrait] }) : fetch(url, init);
+      },
+      fetchChat: () => chatReply(part)
+    });
+    assert.equal($("#preset").value, portrait.name);
+    $("#opt-total-duration").value = "30";
+    $("#prompt").value = "她穿过大门。";
+    $("#compile").click();
+    await settleAddon();
+    const action = (label) => [...ui.querySelectorAll(".part-card button")].find((button) => button.textContent === label);
+    action("载入整段 30s").click();
+    assert.equal($("#prompt").value, part);
+    assert.equal($("#preset").value, has30s ? fixedPortrait.name : portrait.name);
+    assert.equal($("#generate").disabled, !has30s);
+    if (!has30s) {
+      assert.equal($("#generate").textContent, "当前预设不支持 30 秒，请切预设或拆 15 秒");
+      $("#generate").disabled = false;
+      $("#generate").form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+      await settleAddon();
+      assert.equal($("#generate").disabled, true);
+      assert.equal(calls.some(({ path }) => path === api + "/jobs"), false);
+    }
+    action("载入前半 0–15s").click();
+    assert.equal($("#prompt").value, front);
+    assert.equal($("#preset").value, portrait.name);
+    assert.equal($("#generate").disabled, false);
+    $("#parts-clear").click();
+    $("#prompt").value = part;
+    $("#prompt").dispatchEvent(new window.Event("input"));
+    assert.equal($("#generate").disabled, true);
+    assert.match($("#generate").textContent, /当前预设不支持 30 秒/);
+  }
+});
+
+test("continuing a truncated relay finishes the current Part and resumes the remaining Parts", async (t) => {
+  for (const duration of [60, 90]) {
+    const parts = Array.from({ length: duration / 30 }, (_, index) =>
+      directorUnit("Front " + (index + 1), "A woman in a white coat.", "She opens the gate.") + "\n---------\n" +
+      directorUnit("Rear " + (index + 1), "A woman in a white coat.", "She follows the path " + (index + 1) + "."));
+    const truncated = (content) => Response.json({ choices: [{ message: { content }, finish_reason: "length" }] });
+    const outputs = [truncated("Partial Part 1"), chatReply(parts[0]),
+      ...(duration === 90 ? [truncated("Partial Part 2"), chatReply(parts[1]), chatReply(parts[2])] : [chatReply(parts[1])])];
+    const character = { id: "relay", name: "林晚" };
+    const { $, window, calls } = await openAddon(t, {
+      externalMock: { h3Context: { character: () => character } },
+      fetchChat: () => outputs.shift()
+    });
+    const inputs = () => calls.filter(({ url }) => url === chatEndpoint).map(({ init }) => JSON.parse(init.body).messages[1].content);
+    const saved = () => JSON.parse(window.localStorage.getItem("rph-h3-script-drafts-v1"))[character.id];
+    $("#opt-total-duration").value = String(duration);
+    $("#prompt").value = "她沿着小路往前走。";
+    $("#compile").click();
+    await settleAddon();
+    assert.match(inputs()[0], /Write only PART 1/);
+    assert.equal(inputs().length, 1);
+    const scriptId = saved().scriptId;
+    $("#refine-continue").click();
+    await settleAddon();
+    assert.match(inputs()[1], /Partial Part 1$/);
+    assert.match(inputs()[2], /Write only PART 2[\s\S]*She follows the path 1/);
+    if (duration === 90) {
+      assert.equal($("#prompt").value, "Partial Part 2");
+      $("#refine-continue").click();
+      await settleAddon();
+      assert.match(inputs()[3], /Partial Part 2$/);
+      assert.match(inputs()[4], /Write only PART 3[\s\S]*She follows the path 2/);
+    }
+    assert.deepEqual(saved().parts, parts.map((text) => ({ text })));
+    assert.equal(saved().scriptId, scriptId);
+    assert.equal(outputs.length, 0);
+    assert.equal($("#refine-continue").hidden, true);
+    assert.equal($("#notice").textContent, "已补全并生成全部 " + parts.length + " 部分剧本。");
+  }
+});
+
+test("60s relay persists edits, restores the split draft and continues only within the submitted script", async (t) => {
   const draftKey = "rph-h3-script-drafts-v1";
   const prefsKey = "rph-h3-compile-prefs-v2";
   const character = { id: "relay-c1", name: "林晚" };
@@ -2105,18 +2283,37 @@ test("60s relay uses an editable beat sheet, restores the split draft and contin
   partAction("载入整段 30s").click();
   assert.equal($("#prompt").value, part1);
   assert.equal($("#opt-seconds").value, "30");
+  $("#opt-seconds").value = "15";
+  $("#opt-seconds").dispatchEvent(new window.Event("change"));
+  assert.equal($("#generate").disabled, true);
+  const editPrompt = (text) => {
+    $("#prompt").value = text;
+    $("#prompt").dispatchEvent(new window.Event("input"));
+  };
+  const editedRear = rear.replace("brass key", "iron key");
+  editPrompt(front + "\n---------\n" + editedRear);
+  partAction("载入后半 15–30s").click();
+  assert.equal($("#prompt").value, editedRear);
   partAction("载入前半 0–15s").click();
   assert.equal($("#prompt").value, front);
   assert.equal($("#opt-seconds").value, "15");
+  const editedFront = front.replace(/PART 1 of 2 — SUB-PART 1 of 2/, "PART 1 of 2 — SUB-PART 1 of 2 at the back door");
+  editPrompt("");
+  editPrompt(editedFront);
+  assert.match($(".part-preview").textContent, /at the back door/);
+  partAction("载入后半 15–30s").click();
   const draft = window.localStorage.getItem(draftKey);
   const saved = JSON.parse(draft)[character.id];
-  assert.deepEqual(saved.parts, [{ text: part1 }, { text: part2 }]);
-  assert.deepEqual([saved.totalDuration, saved.beatSheet, saved.activePart, saved.activeSubPart], [60, editedBeats, 0, 0]);
+  assert.ok(saved.scriptId);
+  assert.deepEqual(saved.parts, [{ text: editedFront + "\n---------\n" + editedRear }, { text: part2 }]);
+  assert.deepEqual([saved.totalDuration, saved.beatSheet, saved.activePart, saved.activeSubPart], [60, editedBeats, 0, 1]);
 
   const jobs = [];
   const frames = [];
+  const newerParts = [part1.replace("She reaches for the latch.", "She closes the window."), part2.replace("The lock opens.", "A bell rings.")];
+  const repliesForNewScript = [...newerParts];
   let poll;
-  const reopened = await openAddon(t, { externalMock, r2Enabled: false, setup(win) {
+  const reopened = await openAddon(t, { externalMock, r2Enabled: false, fetchChat: () => chatReply(repliesForNewScript.shift()), setup(win) {
     win.localStorage.setItem(draftKey, draft);
     win.localStorage.setItem(prefsKey, window.localStorage.getItem(prefsKey));
     Object.defineProperty(win.document, "hidden", { value: false });
@@ -2139,13 +2336,15 @@ test("60s relay uses an editable beat sheet, restores the split draft and contin
   const again = reopened.$;
   assert.equal(again("#beat-sheet").value, editedBeats);
   assert.equal(again("#opt-total-duration").value, "60");
-  assert.equal(again("#prompt").value, front);
+  assert.equal(again("#prompt").value, editedRear);
   again("#preset").value = landscape.name;
   again("#preset").dispatchEvent(new reopened.window.Event("change"));
   again("#generate").click();
   await settleAddon();
   assert.equal(jobs.length, 1);
-  assert.deepEqual([jobs[0].prompt, jobs[0].seconds, jobs[0].characterName], [front, 15, character.name]);
+  assert.deepEqual([jobs[0].prompt, jobs[0].seconds, jobs[0].characterName], [editedRear, 15, character.name]);
+  const [localJob] = JSON.parse(reopened.window.localStorage.getItem("rph-h3-jobs-v2"));
+  assert.deepEqual(localJob.series, { charKey: character.id, scriptId: saved.scriptId, partIndex: 0, subPartIndex: 1, hasSubParts: true, totalParts: 2 });
   assert.equal(again('[data-action="next-part"]'), null);
   await poll();
   assert.equal(again("#library").hidden, false);
@@ -2163,9 +2362,20 @@ test("60s relay uses an editable beat sheet, restores the split draft and contin
   assert.deepEqual(frames, [14.85]);
   assert.equal(again("#compose").hidden, false);
   assert.equal(again("#refs img").src, "blob:" + origin + "/tail-frame");
-  assert.equal(again("#prompt").value, rear.replace("<Subject 1>:", "<Subject 1> (@图片1):"));
+  assert.equal(again("#prompt").value, part2.split("\n---------\n")[0].replace("<Subject 1>:", "<Subject 1> (@图片1):"));
   assert.equal(again("#opt-seconds").value, "15");
-  assert.match(again("#notice").textContent, /@图片1 载入 Part 1 后半 15–30s/);
+  assert.match(again("#notice").textContent, /@图片1 载入 Part 2 前半 0–15s/);
+
+  again("#compile").click();
+  await settleAddon();
+  const newerDraft = JSON.parse(reopened.window.localStorage.getItem(draftKey))[character.id];
+  assert.notEqual(newerDraft.scriptId, saved.scriptId);
+  assert.deepEqual(newerDraft.parts, newerParts.map((text) => ({ text })));
+  again("#library-tab").click();
+  assert.equal(again('[data-action="next-part"]'), null);
+  next.click();
+  assert.equal(again("#compose").hidden, true);
+  assert.deepEqual(frames, [14.85]);
 });
 
 test("library cards fold and expand a full director prompt", async (t) => {

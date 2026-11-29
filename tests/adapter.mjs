@@ -12,6 +12,7 @@ const saved = [];
 w.RPHubStorage = { setStoredValue: async (key, value) => saved.push([key, value]) };
 const isConversationBusy = w.isConversationBusy = w.Vue.ref(false);
 const chatHistory = w.chatHistory = w.Vue.ref([{ content: 'image###night, blue sky###' }]);
+const currentStoryBranch = w.currentStoryBranch = w.Vue.ref({ id: 'main' });
 const worldInfo = w.worldInfo = w.Vue.ref([]);
 const presets = w.presets = w.Vue.ref(null);
 const requests = [];
@@ -30,7 +31,6 @@ const signal = Vue.ref(0);
 Vue.createApp({ setup() {
     const settings = Vue.ref({ stream: true, temperature: 0.8 });
     const currentCharacter = Vue.ref({ uuid: 'test', name: 'test' });
-    const currentStoryBranch = Vue.ref({ id: 'main' });
     const user = Vue.ref({ name: 'Visitor' });
     const chatContainer = Vue.ref(null);
     Vue.watch(chatContainer, () => {});
@@ -140,6 +140,7 @@ chatHistory.value = [
     { content: 'Latest' }
 ];
 const latest = h3.history(null, 4);
+assert.equal(latest.branchId, 'main');
 assert.deepEqual(Array.from(latest.messages, m => m.index), [6, 7, 8, 9]);
 assert.equal(latest.total, 7);
 assert.equal(latest.hasEarlier, true);
@@ -158,5 +159,10 @@ assert.equal(older.hasEarlier, true);
 const earliest = h3.history(null, 3, 3);
 assert.deepEqual(Array.from(earliest.messages, m => m.index), [0]);
 assert.equal(earliest.hasEarlier, false);
+currentStoryBranch.value = { id: 'alternate' };
+chatHistory.value = [];
+const empty = h3.history();
+assert.equal(empty.branchId, 'alternate');
+assert.equal(empty.messages.length, 0);
 w.close();
 console.log('adapter: real Vue UMD initialization, watcher hooks, timer drain, exact retry and H3 context passed');

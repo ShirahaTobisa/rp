@@ -659,7 +659,7 @@
                     </select>
                   </label>
                 </div>
-                <label class="check-row"><input id="opt-vision" type="checkbox"><span>让分镜模型看图（需视觉模型，同次请求附带参考图）</span></label>
+                <label class="check-row"><input id="opt-vision" type="checkbox"><span>让分镜模型看图（需视觉模型，同次请求最多附带前 4 张参考图）</span></label>
                 <input id="focus-note" type="text" placeholder="聚焦哪一幕（可选，如：只拍她推门回头说最后一句话）" style="min-height:36px;font-size:13px;">
                 <div class="row" id="dialogue-bar">
                   <span class="hint" id="dialogue-summary"></span>
@@ -1045,6 +1045,7 @@
   let galleryForChar = false;
   let galleryLoading = false;
   let galleryLoaded = false;
+  let galleryUnsupported = false;
   let galleryPage = 1;
   let gallerySlotTarget = null;
   let refVideos = [];
@@ -1054,6 +1055,7 @@
   let anchorMsgIndex = null;
   let dialogueHistory = [];
   let dialogueHasEarlier = false;
+  let dialogueBranchKey = "";
   const selectedDialogueIndexes = new Set();
   let selectedPresets = null;
   let optionalAvatar = null;
@@ -1067,7 +1069,9 @@
   let visualProfile = null;
   let scriptDuration = 0;
   let scriptParts = [];
+  let scriptId = "";
   let activeSegment = null;
+  let pendingRelay = null;
   let selectedTab = "compose";
   let submitting = false;
   let draftKey = null;
@@ -1296,8 +1300,12 @@
       presetChoices.find((item) => ["standard_portrait", "easy_15_portrait"].includes(item.name));
     const fallback = (mobilePreset || presetChoices[0])?.name || "";
     const prev = preferredPreset || presetInput.value;
+    const hasPrevious = presetChoices.some((item) => item.name === prev);
     presetInput.replaceChildren(...presetChoices.map((item) => new Option(item.label, item.name)));
-    presetInput.value = presetChoices.some((item) => item.name === prev) ? prev : fallback;
+    presetInput.value = hasPrevious ? prev : fallback;
+    if (activeSegment && !hasPrevious) {
+      selectPresetForSeconds(activeSegment.subPartIndex === null ? 30 : 15);
+    }
     renderComposer();
     renderLibrary();
     return presetChoices.length > 0;
@@ -1852,6 +1860,25 @@
 
   function resetDraftKey() { draftKey = null; }
   function selectedPreset() { return presetChoices.find((item) => item.name === presetInput.value); }
+  function presetDurations(preset) {
+    return Array.isArray(preset?.durations) && preset.durations.length ? preset.durations : [preset?.defaultSeconds || 15];
+  }
+
+  function segmentDurationMismatch() {
+    const required = activeSegment ? (activeSegment.subPartIndex === null ? 30 : 15)
+      : (isDirectorPrompt(prompt.value) && splitSubParts(prompt.value).length === 2 ? 30 : 0);
+    const preset = selectedPreset();
+    const effective = (!secondsField.hidden && Number(optSeconds.value)) || preset?.defaultSeconds || 15;
+    return required > 0 && (!presetDurations(preset).includes(required) || effective !== required) ? required : 0;
+  }
+
+  function renderGenerateButton(mismatch = segmentDurationMismatch()) {
+    const hasCard = Boolean(status?.cardConfigured);
+    submit.disabled = submitting || Boolean(compilation) || !hasCard || !selectedPreset() || hasExcessAssets() || Boolean(mismatch);
+    if (mismatch) submit.textContent = "当前预设不支持 " + mismatch + " 秒，请切预设或拆 15 秒";
+    else if (!presetRequest) submit.textContent = submitting ? "正在提交任务…" : !hasCard ? "请先配置 H3 接口与卡密" : "生成视频";
+  }
+
   function resolvePlanDuration(preset) {
     if (optTotalDuration.value === "preset") {
       const totalSec = (!secondsField.hidden && Number(optSeconds.value)) || preset?.defaultSeconds || 15;
@@ -1989,7 +2016,7 @@
   });
 
   function renderAdvancedControls(preset, busy) {
-    const durations = Array.isArray(preset?.durations) && preset.durations.length > 1 ? preset.durations : [];
+    const durations = presetDurations(preset);
     const maxV = preset?.maxRefVideos ?? 0;
     const maxA = preset?.maxRefAudios ?? 0;
     const showV = maxV > 0 || refVideos.length > 0;
@@ -1998,8 +2025,8 @@
     for (const control of [optInterpolate, optResolution, optSteps]) control.disabled = busy;
     if ((refVideos.length > maxV || refAudios.length > maxA) && !advancedBox.open) advancedBox.open = true;
 
-    secondsField.hidden = !durations.length;
-    if (durations.length) {
+    secondsField.hidden = durations.length < 2;
+    if (!secondsField.hidden) {
       const sig = durations.join(",");
       if (optSeconds.dataset.sig !== sig) {
         optSeconds.dataset.sig = sig;
@@ -2059,17 +2086,12 @@
     if (!host.isConnected) return;
     const preset = selectedPreset();
     const busy = submitting || Boolean(compilation);
-    const hasCard = Boolean(status?.cardConfigured);
     const tooManyAssets = hasExcessAssets();
     const info = $("#preset-info");
     info.textContent = preset?.description || "";
     info.hidden = !info.textContent;
     promptCount.textContent = prompt.value.trim().length ? prompt.value.trim().length + " 字" : "";
     $("#ref-count").textContent = references.length + " / " + referenceLimit();
-    submit.disabled = busy || !hasCard || !preset || tooManyAssets;
-    if (!presetRequest) {
-      submit.textContent = submitting ? "正在提交任务…" : !hasCard ? "请先配置 H3 接口与卡密" : "生成视频";
-    }
     presetInput.disabled = busy || !preset;
     prompt.disabled = busy;
     photos.disabled = busy || references.length >= referenceLimit();
@@ -2149,6 +2171,7 @@
     });
     $("#refs").replaceChildren(...previews);
     renderAdvancedControls(preset, busy);
+    renderGenerateButton();
     renderDirectorPreview();
     renderParts();
   }
@@ -2160,10 +2183,8 @@
     undoCompile.hidden = true;
     promptCount.textContent = prompt.value.trim().length ? prompt.value.trim().length + " 字" : "";
     resetDraftKey();
-    if (activeSegment && prompt.value.trim() !== activeSegment.text) {
-      activeSegment = null;
-      saveScriptDraft();
-    }
+    if (syncActiveSegment()) renderParts();
+    renderGenerateButton();
     renderDirectorPreview();
   }
 
@@ -2171,7 +2192,7 @@
   for (const control of [optSeconds, optInterpolate, optResolution, optSteps]) {
     control.addEventListener("change", resetDraftKey);
   }
-  optSeconds.addEventListener("change", () => { renderParts(); renderDirectorPreview(); });
+  optSeconds.addEventListener("change", () => { renderGenerateButton(); renderParts(); renderDirectorPreview(); });
   optTotalDuration.addEventListener("change", () => {
     savePrefs();
     if (!scriptParts.length && beatSheet.value.trim()) saveScriptDraft();
@@ -2343,13 +2364,21 @@
     try {
       const response = await fetch("/image/api/library", { headers: { "x-rp-sync-password": readSitePassword() } });
       if (response.status === 404) {
+        galleryUnsupported = true;
         galleryLoaded = false;
         galleryGroups = [];
         hint.textContent = "当前站点未启用 R2 图库";
+        if (gallerySlotTarget) {
+          const slot = gallerySlotTarget;
+          closeGallery();
+          if (bindSlotReference(slot)) showNotice("图库不可用，已绑定当前第一张公网参考图。");
+          else showNotice("图库不可用，请先添加公网参考图再绑定三视图。", true);
+        }
         return;
       }
       if (!response.ok) throw new Error("图库加载失败（HTTP " + response.status + "）");
       galleryGroups = (await response.json()).characters || [];
+      galleryUnsupported = false;
       galleryLoaded = true;
       galleryPage = 1;
       galleryForChar = galleryGroups.some((group) => group.name === galleryCurrent && group.images.length);
@@ -2449,9 +2478,15 @@
   }
 
   function rpPlainText(raw) {
-    return raw
+    let out = raw
       .replace(/<\/?(?:br|div|p|li|tr|td)\b[^>]*>/gi, "\n")
       .replace(/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi, " ");
+    if (out.includes("&")) {
+      const textarea = document.createElement("textarea");
+      textarea.innerHTML = out;
+      out = textarea.value;
+    }
+    return out;
   }
 
   function extractStatusAnchors(raw) {
@@ -2701,7 +2736,7 @@
     const status = [...new Set(anchors.filter(Boolean).flatMap((text) => text.split("\n")))].join("\n");
     if (status) lines.push("", "<当前场景与服装状态>", status);
 
-    const firstIndex = selected[0]?.index ?? anchorMsgIndex;
+    const firstIndex = selected[0]?.index ?? (storyText ? anchorMsgIndex : null);
     const preceding = !selected.length && storyContext?.preceding?.length ? storyContext.preceding
       : dialogueHistory.filter(({ index }) => firstIndex !== null && index < firstIndex).slice(-2);
     if (preceding.length) {
@@ -2762,8 +2797,9 @@
     "overall_soundscape:", "non_diegetic_music:"];
   const directorShotRe = /\[Shot\s+(\d+)\]\s*At\s*([0-9:.]+)\s*:\s*([\s\S]*?)(?=(?:\n\[Shot\s+\d+\]|\nSET LOCK|\nAPPEARANCE|\nSTYLE TAIL|\noverall_soundscape:|$))/gi;
 
-  function splitSubParts(text) {
-    return text.split(/^\s*-{9}\s*$/m).map((part) => part.trim()).filter(Boolean);
+  function splitSubParts(text, keepEmpty = false) {
+    const parts = text.split(/^\s*-{9}\s*$/m).map((part) => part.trim());
+    return keepEmpty ? parts : parts.filter(Boolean);
   }
 
   function directorSection(text, start, end) {
@@ -2933,6 +2969,14 @@
     renderComposer();
   }
 
+  function bindSlotReference(slot) {
+    const ref = references.find(({ url }) => url && !/^(?:blob|data):/i.test(url));
+    if (!ref) return false;
+    activeProfileVariant().slots[slot] = { url: ref.url };
+    saveVisualProfile();
+    return true;
+  }
+
   function saveBible() {
     visualProfile.bible = bibleText.value.trim();
     saveVisualProfile();
@@ -2983,7 +3027,10 @@
         defaultVariantId: "default", variants: [newProfileVariant("default", "默认形态")] };
       if (visualProfile.bible) saveCharacterEntry(STORAGE_KEYS.visualProfiles, key, visualProfile, 40);
     }
-    if (key !== draftCharKey) profileVariantName.value = "";
+    if (key !== draftCharKey) {
+      profileVariantName.value = "";
+      pendingRelay = null;
+    }
     bibleText.value = visualProfile.bible;
     renderVisualProfile();
     if (visualProfile.autoLoad && !references.length) loadProfileReferences(true);
@@ -2997,6 +3044,7 @@
     draftCharKey = key;
     const drafts = readCharacterMap(STORAGE_KEYS.drafts);
     const draft = Object.hasOwn(drafts, key) ? drafts[key] : null;
+    scriptId = draft?.scriptId || "";
     scriptParts = draft?.parts || [];
     scriptDuration = scriptParts.length ? draft.totalDuration : 0;
     beatSheet.value = draft?.beatSheet || "";
@@ -3012,7 +3060,7 @@
   function saveScriptDraft() {
     const beats = beatSheet.value.trim();
     saveCharacterEntry(STORAGE_KEYS.drafts, draftCharKey, scriptParts.length || beats ? {
-      totalDuration: scriptDuration || resolvePlanDuration(selectedPreset()).totalSec,
+      scriptId, totalDuration: scriptDuration || resolvePlanDuration(selectedPreset()).totalSec,
       beatSheet: beats, parts: scriptParts, activePart: activeSegment?.partIndex ?? null,
       activeSubPart: activeSegment?.subPartIndex ?? null, updatedAt: Date.now()
     } : null, 12);
@@ -3026,14 +3074,32 @@
     return false;
   }
 
+  function selectPresetForSeconds(seconds) {
+    const preset = selectedPreset();
+    if (presetDurations(preset).includes(seconds)) {
+      setSegmentSeconds(seconds);
+      return true;
+    }
+    const choices = presetChoices.filter((item) => presetDurations(item).includes(seconds));
+    const isPortrait = (item) => item.width > 0 && item.height > 0 ? item.width < item.height
+      : item.name.endsWith("_portrait") || item.label.includes("竖屏");
+    const next = (preset && choices.find((item) => isPortrait(item) === isPortrait(preset))) || choices[0];
+    if (!next) return false;
+    presetInput.value = preferredPreset = next.name;
+    renderAdvancedControls(next, submitting || Boolean(compilation));
+    setSegmentSeconds(seconds);
+    return true;
+  }
+
   function loadPart(partIndex, subPartIndex, text) {
     const part = scriptParts[partIndex];
     const segText = String(text ?? (subPartIndex === null ? part.text : splitSubParts(part.text)[subPartIndex]) ?? "").trim();
-    activeSegment = { partIndex, subPartIndex, text: segText };
+    activeSegment = null;
     prompt.value = segText;
     promptEdited();
+    activeSegment = { partIndex, subPartIndex, text: segText };
     lastCompiledText = prompt.value;
-    setSegmentSeconds(subPartIndex === null ? 30 : 15);
+    selectPresetForSeconds(subPartIndex === null ? 30 : 15);
     saveScriptDraft();
     renderComposer();
   }
@@ -3081,7 +3147,9 @@
   function nextSeriesSegment(job, drafts = readCharacterMap(STORAGE_KEYS.drafts)) {
     if (!job.series) return null;
     const { charKey, partIndex, subPartIndex } = job.series;
-    const parts = drafts[charKey]?.parts || [];
+    const draft = drafts[charKey];
+    if (!draft || (job.series.scriptId && draft.scriptId !== job.series.scriptId)) return null;
+    const parts = draft.parts || [];
     if (subPartIndex === 0 && parts[partIndex]) {
       const subs = splitSubParts(parts[partIndex].text);
       if (subs.length === 2) return { partIndex, subPartIndex: 1, text: subs[1], label: "Part " + (partIndex + 1) + " 后半 15–30s" };
@@ -3133,18 +3201,17 @@
     } finally { reader.releaseLock(); }
   }
 
-  function showChatDebug({ model, endpoint, viaProxy, elapsedMs, finishReason, usage }, body, presetsUnavailable, error, redact) {
+  function showChatDebug({ model, endpoint, viaProxy, elapsedMs, finishReason, usage, visionSummary }, body, presetsUnavailable, error, redact) {
     const tokens = usage ? "Token prompt/completion/reasoning：" + [usage.prompt_tokens, usage.completion_tokens,
       usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens].map((n) => n ?? "—").join(" / ") : "接口未返回用量";
     $("#debug-meta").textContent = redact([model || "模型未配置", viaProxy ? "proxy（站点转发）" : "direct（直连）", elapsedMs + " ms",
-      "finish_reason: " + (finishReason || "—"), tokens, presetsUnavailable ? "RP-Hub 启用预设不可用" : "", error].filter(Boolean).join("｜"));
+      "finish_reason: " + (finishReason || "—"), tokens, visionSummary, presetsUnavailable ? "RP-Hub 启用预设不可用" : "", error].filter(Boolean).join("｜"));
     $("#debug-payload").textContent = JSON.stringify({ endpoint, viaProxy, body }, (_, value) => typeof value === "string" ? redact(value) : value, 2);
     $("#debug-box").hidden = false;
   }
 
-  async function prepareVisionImages() {
-    const images = references.flatMap((ref, index) => ref.url ? [{ ref, mention: mentionFor(index, "图片") }] : []).slice(0, 4);
-    return (await Promise.all(images.map(async ({ ref, mention }) => {
+  async function prepareVisionImages(images) {
+    return (await Promise.all(images.slice(0, 4).map(async ({ ref, mention }) => {
       const label = ref.label || ref.role || "参考图";
       try {
         const image = element("img");
@@ -3170,10 +3237,10 @@
     } catch (error) { showNotice("复制失败：" + error.message, true); }
   });
 
-  async function callChatModel(messages, { temperature, omitTemperature, maxTokens, useProxy, presetsUnavailable, onProgress, signal }) {
+  async function callChatModel(messages, { temperature, omitTemperature, maxTokens, useProxy, presetsUnavailable, visionSummary, onProgress, signal }) {
     const startedAt = performance.now();
     const attempt = ++chatAttempt;
-    const result = { content: undefined, finishReason: "", usage: null, elapsedMs: 0, model: "", endpoint: "", viaProxy: useProxy };
+    const result = { content: undefined, finishReason: "", usage: null, elapsedMs: 0, model: "", endpoint: "", viaProxy: useProxy, visionSummary };
     const password = readSitePassword();
     const secrets = [password];
     const redact = (text) => secrets.reduce((value, key) => key ? value.replaceAll(key, "[已隐藏]") : value,
@@ -3247,25 +3314,29 @@
     const controller = new AbortController();
     const current = { controller, relay };
     let attachments;
-    const includeImages = vision && optVision.checked && references.length > 0;
+    const images = vision && optVision.checked
+      ? references.flatMap((ref, index) => ref.url ? [{ ref, mention: mentionFor(index) }] : []) : [];
+    const capMessage = images.length > 4 ? "第 5 张起仅传文字映射" : "";
     compilation = current;
     renderComposer();
     try {
-      await task(async (system, input, label) => {
+      await task(async (system, input, label, attachVision = true) => {
         showNotice(label + "…");
         current.timer = setTimeout(() => {
           stopCompilation();
           showNotice(label + "超时（150 秒），请重试或切换独立快速模型。", true);
         }, 150_000);
         try {
-          if (includeImages) attachments ??= await prepareVisionImages();
+          if (attachVision && images.length) attachments ??= await prepareVisionImages(images);
           controller.signal.throwIfAborted();
-          const userContent = attachments?.length ? [{ type: "text", text: input }, ...attachments.flatMap(({ mention, label, url }) => [
+          const userContent = attachVision && attachments?.length ? [{ type: "text", text: input }, ...attachments.flatMap(({ mention, label, url }) => [
             { type: "text", text: "参考图 " + mention + "（" + label + "）：" }, { type: "image_url", image_url: { url } }
           ])] : input;
+          const visionSummary = attachVision && images.length ? "附图：" + (attachments.map(({ mention }) => mention).join("、") || "无") +
+            "（共 " + images.length + " 张" + (capMessage ? "，" + capMessage : "") + "）" : "";
           const { content, finishReason } = await callChatModel([{ role: "system", content: system }, { role: "user", content: userContent }], {
             temperature: { strict: 0.3, expand: 0.5, improvise: 0.7 }[optFidelity.value],
-            omitTemperature: customAiOmitTemp.checked, maxTokens: customAiMaxTokens.value, useProxy: customAiProxy.checked, presetsUnavailable,
+            omitTemperature: customAiOmitTemp.checked, maxTokens: customAiMaxTokens.value, useProxy: customAiProxy.checked, presetsUnavailable, visionSummary,
             signal: controller.signal,
             onProgress: (chars) => { if (!controller.signal.aborted) showNotice(label + "… " + chars.toLocaleString() + " 字"); }
           });
@@ -3275,7 +3346,7 @@
           if (!truncated && !hasSceneDescription(text)) throw new Error("模型未返回可用的内容，请重试。");
           return { text, truncated };
         } finally { clearTimeout(current.timer); }
-      });
+      }, capMessage ? " 参考图最多附带前 4 张，" + capMessage + "。" : "");
     } catch (error) {
       if (compilation === current) {
         const completed = relay && scriptParts.length && scriptDuration > scriptParts.length * 30;
@@ -3313,6 +3384,53 @@
     return Boolean(reason);
   }
 
+  async function compileScriptParts(model, state) {
+    const { plan, input, system, nextIndex } = state;
+    const relay = plan.partsCount >= 2;
+    let stripped = 0;
+    for (let index = nextIndex; index < plan.partsCount; index++) {
+      const progress = relay ? "正在生成 Part " + (index + 1) + " / " + plan.partsCount : "正在生成分镜";
+      const { text, truncated } = await model(system, partInput(input, plan, index, scriptParts[index - 1]?.text), progress);
+      const result = sanitizeOutOfRangeMentions(text);
+      stripped += result.stripped;
+      const before = prompt.value;
+      if (index === 0) {
+        if (plan.is30s) {
+          scriptId = crypto.randomUUID();
+          scriptDuration = plan.totalSec;
+          scriptParts = [{ text: result.text }];
+          loadPart(0, null);
+        } else {
+          if (activeSegment) {
+            activeSegment = null;
+            saveScriptDraft();
+          }
+          prompt.value = result.text;
+          promptEdited();
+          lastCompiledText = prompt.value;
+          setSegmentSeconds(15);
+        }
+        previousPrompt = { text: before };
+        renderComposer();
+      } else {
+        scriptParts.push({ text: result.text });
+        if (truncated) {
+          loadPart(index, null);
+          previousPrompt = { text: before };
+        } else {
+          saveScriptDraft();
+          renderParts();
+        }
+      }
+      if (reportTruncation(truncated)) {
+        if (relay && (pendingRelay || index + 1 < plan.partsCount)) pendingRelay = { ...state, nextIndex: index + 1 };
+        return;
+      }
+    }
+    pendingRelay = null;
+    return stripped;
+  }
+
   function compilePrompt() {
     if (compilation) {
       stopCompilation();
@@ -3332,44 +3450,14 @@
     const system = buildDirectorSystemPrompt(plan);
     const { input, presetsUnavailable } = buildCompilationInput(preset, plan);
     const relay = plan.partsCount >= 2;
-    void runCompilation(async (model) => {
-      let stripped = 0;
-      for (let index = 0; index < plan.partsCount; index++) {
-        const progress = relay ? "正在生成 Part " + (index + 1) + " / " + plan.partsCount : "正在生成分镜";
-        const { text, truncated } = await model(system, partInput(input, plan, index, index ? scriptParts[index - 1].text : ""), progress);
-        const result = sanitizeOutOfRangeMentions(text);
-        stripped += result.stripped;
-        if (index === 0) {
-          const before = prompt.value;
-          if (plan.is30s) {
-            scriptDuration = plan.totalSec;
-            scriptParts = [{ text: result.text }];
-            loadPart(0, null);
-          } else {
-            prompt.value = result.text;
-            promptEdited();
-            lastCompiledText = prompt.value;
-            setSegmentSeconds(plan.is30s ? 30 : 15);
-          }
-          previousPrompt = { text: before };
-          renderComposer();
-        } else {
-          const before = prompt.value;
-          scriptParts.push({ text: result.text });
-          if (truncated) {
-            loadPart(index, null);
-            previousPrompt = { text: before };
-          } else {
-            saveScriptDraft();
-            renderParts();
-          }
-        }
-        if (reportTruncation(truncated)) return;
-      }
+    pendingRelay = null;
+    void runCompilation(async (model, visionNote) => {
+      const stripped = await compileScriptParts(model, { plan, input, system, nextIndex: 0, presetsUnavailable, vision: true });
+      if (stripped === undefined) return;
       const label = relay ? "已生成 " + plan.partsCount + " 部分剧本" : "分镜已生成";
-      showNotice(stripped > 0
+      showNotice((stripped > 0
         ? label + "（已自动清理 " + stripped + " 个未添加的参考标签，请核对后生成）。"
-        : label + "，确认无误即可点「生成视频」。");
+        : label + "，确认无误即可点「生成视频」。") + visionNote);
     }, { relay, presetsUnavailable, vision: true });
   }
 
@@ -3400,17 +3488,22 @@
     prompt.value = text;
     lastCompiledText = prompt.value;
     resetDraftKey();
-    if (!activeSegment) return;
+    syncActiveSegment();
+  }
+
+  function syncActiveSegment() {
+    if (!activeSegment || !scriptParts[activeSegment.partIndex]) return false;
     const { partIndex, subPartIndex } = activeSegment;
     if (subPartIndex === null) {
       scriptParts[partIndex] = { text: prompt.value };
     } else {
-      const subs = splitSubParts(scriptParts[partIndex].text);
+      const subs = splitSubParts(scriptParts[partIndex].text, true);
       subs[subPartIndex] = prompt.value;
       scriptParts[partIndex] = { text: subs.join("\n---------\n") };
     }
     activeSegment.text = prompt.value.trim();
     saveScriptDraft();
+    return true;
   }
 
   function refinePrompt(instruction, continuing = false) {
@@ -3420,14 +3513,19 @@
     const system = buildDirectorSystemPrompt({ is30s }, continuing
       ? "Seamlessly continue the truncated director protocol from its cutoff. Preserve the existing draft, continuity and timecodes, and output the complete finished protocol, including the existing sections."
       : "Apply the requested local edit in place, including dialogue rewording when requested in keep mode. Output the complete revised protocol. Preserve the Part and SUB-PART labels, six-section structure and unaffected timecodes and details.");
-    void runCompilation(async (model) => {
-      const output = await model(system, instruction + "\n\n" + text, continuing ? "正在补全分镜" : "正在微调分镜");
+    const resume = continuing && pendingRelay && activeSegment?.partIndex === pendingRelay.nextIndex - 1 ? pendingRelay : null;
+    void runCompilation(async (model, visionNote) => {
+      const output = await model(system, instruction + "\n\n" + text, continuing ? "正在补全分镜" : "正在微调分镜", false);
       const result = sanitizeOutOfRangeMentions(output.text);
       if (!output.truncated && !isDirectorPrompt(result.text)) throw new Error("模型未返回可用的导演协议，请重试。");
       previousPrompt = { text, refined: true };
       applyRefinement(result.text);
-      if (!reportTruncation(output.truncated)) showNotice(continuing ? "分镜已补全。" : "分镜已微调。");
-    });
+      if (reportTruncation(output.truncated)) return;
+      if (resume) {
+        const stripped = await compileScriptParts(model, resume);
+        if (stripped !== undefined) showNotice("已补全并生成全部 " + resume.plan.partsCount + " 部分剧本。" + visionNote);
+      } else showNotice(continuing ? "分镜已补全。" : "分镜已微调。");
+    }, { presetsUnavailable: resume?.presetsUnavailable, vision: resume?.vision });
   }
 
   compileButton.addEventListener("click", compilePrompt);
@@ -3439,6 +3537,10 @@
       applyRefinement(text);
       previousPrompt = null;
     } else {
+      if (activeSegment && text.trim() !== activeSegment.text) {
+        activeSegment = null;
+        saveScriptDraft();
+      }
       prompt.value = text;
       promptEdited();
     }
@@ -3492,15 +3594,12 @@
       if (gallerySlotTarget) closeGallery();
       slots[slotClear] = null;
       saveVisualProfile();
-    } else if (slotPick && status?.r2Enabled !== false) {
+    } else if (slotPick && status?.r2Enabled !== false && !galleryUnsupported) {
       gallerySlotTarget = slotPick;
       openGallery();
       galleryPicker.scrollIntoView?.({ block: "nearest" });
-    } else if (slotPick) {
-      const ref = references.find(({ url }) => url && !/^(?:blob|data):/i.test(url));
-      if (!ref) { showNotice("请先启用 R2 图库或添加公网参考图。", true); return; }
-      slots[slotPick] = { url: ref.url };
-      saveVisualProfile();
+    } else if (slotPick && !bindSlotReference(slotPick)) {
+      showNotice("请先启用 R2 图库或添加公网参考图。", true);
     }
   });
   profileAutoLoad.addEventListener("change", () => {
@@ -3538,7 +3637,9 @@
   $("#parts-clear").addEventListener("click", () => {
     scriptParts = [];
     scriptDuration = 0;
+    scriptId = "";
     activeSegment = null;
+    pendingRelay = null;
     promptEdited();
     saveScriptDraft();
     renderParts();
@@ -3606,6 +3707,8 @@
 
   jobForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const mismatch = segmentDurationMismatch();
+    if (mismatch) { renderGenerateButton(mismatch); return; }
     if (submitting || submit.disabled) return;
     if (hasExcessAssets()) {
       showNotice("当前预设支持的参考素材数量较少，请移除多余的参考图或音视频。", true);
@@ -3627,7 +3730,7 @@
     }
     const charName = storyContext?.character?.name || currentCharacterName();
     const series = activeSegment?.text === text ? {
-      charKey: draftCharKey, partIndex: activeSegment.partIndex, subPartIndex: activeSegment.subPartIndex,
+      charKey: draftCharKey, scriptId, partIndex: activeSegment.partIndex, subPartIndex: activeSegment.subPartIndex,
       hasSubParts: splitSubParts(scriptParts[activeSegment.partIndex].text).length === 2,
       totalParts: Math.max(scriptParts.length, Math.round((scriptDuration || 0) / 30))
     } : undefined;
@@ -3704,6 +3807,7 @@
     if (preset && presetChoices.some((item) => item.name === preset)) presetInput.value = preset;
     preferredPreset = preset || presetInput.value;
     activeSegment = null;
+    pendingRelay = null;
     storyContext = context;
     lockedExcerpt = excerpt || "";
     anchorMsgIndex = anchorIndex;
@@ -4190,14 +4294,16 @@
     const api = window.RPHubExternal?.h3Context;
     const history = api?.history?.(anchorIndex, 30, beforeIndex);
     const liveChar = history?.character ?? currentCharacter();
-    const prevKey = String(storyContext?.character?.id || storyContext?.character?.uuid || storyContext?.character?.name || "").trim();
     const nextKey = String(liveChar?.id || liveChar?.uuid || liveChar?.name || "").trim();
-    if (refreshLive && prevKey && nextKey && prevKey !== nextKey) {
+    const nextBranchKey = nextKey + "::" + (history?.branchId || "");
+    if (refreshLive && dialogueBranchKey && nextBranchKey !== dialogueBranchKey) {
       selectedDialogueIndexes.clear();
       anchorMsgIndex = null;
       lockedExcerpt = "";
       storyContext = null;
+      dialogueHistory = [];
     }
+    dialogueBranchKey = nextBranchKey;
     storyContext = {
       ...storyContext,
       character: refreshLive ? (liveChar ?? storyContext?.character) : (storyContext?.character ?? liveChar),
@@ -4209,6 +4315,7 @@
       shell, index: messageIndex(shell, a.row, index),
       images: messageImageRefs(shell.closest(a.row) || shell, dialogueImageSelector, a.msgThinking)
     }));
+    const hadEarlier = dialogueHasEarlier;
     let turns;
     if (history) {
       const images = new Map(rows.map((row) => [row.index, row.images]));
@@ -4228,7 +4335,11 @@
       });
       dialogueHasEarlier = start > 0;
     }
-    const merged = beforeIndex === null ? turns : [...turns, ...dialogueHistory];
+    let merged = beforeIndex === null ? turns : [...turns, ...dialogueHistory];
+    if (refreshLive && beforeIndex === null && dialogueHistory.length) {
+      if (dialogueHistory[0].index < (turns[0]?.index ?? Infinity)) dialogueHasEarlier = hadEarlier;
+      merged = [...dialogueHistory, ...turns];
+    }
     dialogueHistory = [...new Map(merged.map((turn) => [turn.index, turn])).values()].sort((a, b) => a.index - b.index);
     dialogueList.replaceChildren(...dialogueHistory.map(({ index, isSelf, speaker, content, images }) => {
       const item = element("label", "dlg-item");
@@ -4302,6 +4413,12 @@
   function setDialogueSelection(indexes, replacement = "") {
     selectedDialogueIndexes.clear();
     for (const index of indexes) selectedDialogueIndexes.add(index);
+    if (!selectedDialogueIndexes.size && storyContext) {
+      storyContext.text = "";
+      storyContext.speaker = "";
+      storyContext.preceding = [];
+      storyContext.statusAnchors = "";
+    }
     if (lockedExcerpt && prompt.value.trim() === lockedExcerpt) {
       prompt.value = replacement;
       promptEdited();

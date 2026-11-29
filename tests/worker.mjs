@@ -34,6 +34,12 @@ const root = { format: C.FORMAT, compression: 'gzip', version: 1, updatedAt: Dat
 root.checksum = await C.hash(C.checksumSource(root));
 let checks = 0;
 const check = (condition, label) => { assert.ok(condition, label); checks++; };
+const passwordlessProxy = await worker.fetch(new Request('https://test.local/__h3/api/chat-proxy', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ endpoint: 'https://chat.example/v1/chat/completions', payload: { model: 'test' } })
+}), {}, ctx);
+check(passwordlessProxy.status === 403 && (await passwordlessProxy.json()).error.code === 'proxy_auth_required' && outbound.length === 0,
+    'passwordless H3 chat proxy rejects requests before fetching upstream');
 check((await call('/api/rp-sync', { method: 'POST', body: '{"action":"status"}' }, false)).status === 401, 'auth required');
 const missing = await post({ action: 'commit', manifest: root });
 check(missing.status === 409 && (await missing.json()).missing.includes(checksum), 'missing pack returned');

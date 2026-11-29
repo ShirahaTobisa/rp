@@ -1606,6 +1606,26 @@ async function readH3Context(bucket, id) {
     try { return await readJson(obj, 4096); } catch { return null; }
 }
 
+function serializeH3Meta(meta, maxBytes = 65536) {
+    const full = meta.prompt;
+    const prefix = end => {
+        const last = full.charCodeAt(end - 1);
+        return full.slice(0, last >= 0xD800 && last <= 0xDBFF ? end - 1 : end);
+    };
+    meta.prompt = prefix(full.length);
+    const json = JSON.stringify(meta);
+    if (encoder.encode(json).byteLength <= maxBytes) return json;
+    let low = 0, high = full.length;
+    while (low + 1 < high) {
+        const mid = Math.floor((low + high) / 2);
+        meta.prompt = prefix(mid);
+        if (encoder.encode(JSON.stringify(meta)).byteLength <= maxBytes) low = mid;
+        else high = mid;
+    }
+    meta.prompt = prefix(low);
+    return JSON.stringify(meta);
+}
+
 async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
     const bucket = env.RP_SYNC_R2;
     const { id } = job;
@@ -1641,7 +1661,7 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
         const meta = {
             h3JobId: id,
             preset: (job.preset || job.workflow_id || 'standard').slice(0, 256),
-            prompt: job.prompt.slice(0, 16000),
+            prompt: String(job.prompt || '').slice(0, 16000),
             characterName,
             width: job.width,
             height: job.height,
@@ -1653,7 +1673,7 @@ async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
             createdAt: job.created_at.slice(0, 128) || new Date().toISOString(),
             persistedAt: new Date().toISOString()
         };
-        const written = await bucket.put(keys.meta, JSON.stringify(meta), {
+        const written = await bucket.put(keys.meta, serializeH3Meta(meta), {
             httpMetadata: { contentType: 'application/json; charset=utf-8' },
             onlyIf: { etagDoesNotMatch: '*' }
         });
@@ -2156,6 +2176,7 @@ async function h3(request, env, ctx, url) {
         if (!await h3Authorized(request, h3Pass, origin)) return errorReply(401, 'unauthorized', '请先输入访问口令');
 
         if (method === 'POST' && path === '/__h3/api/chat-proxy') {
+            if (!h3Pass) return errorReply(403, 'proxy_auth_required', '使用服务端分镜转发需先配置站点访问口令');
             const { endpoint, apiKey = '', payload } = await readH3Json(request, 4 * 1024 * 1024);
             if (typeof endpoint !== 'string' || !endpoint.trim()) return errorReply(400, 'invalid_endpoint', '请填写分镜接口地址');
             const parsed = assertSafeExternalImageUrl(endpoint);
