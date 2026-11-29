@@ -19,8 +19,15 @@ const seed = async (name, count) => {
 const html = await readFile(new URL('../page/gallery.html', import.meta.url), 'utf8');
 const dom = new JSDOM(html, { url: 'https://test.local/image', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
 const w = dom.window;
+const requests = [];
+let storageUnavailable = false;
 for (const name of ['IDBFactory', 'IDBDatabase', 'IDBObjectStore', 'IDBCursor', 'IDBTransaction', 'IDBKeyRange']) w[name] = idb[name];
-Object.assign(w, { indexedDB: new idb.IDBFactory(), TextEncoder, TextDecoder, AbortController, confirm: () => true, fetch: (path, init) => worker.fetch(new Request(new URL(path, 'https://test.local'), init), env, ctx) });
+Object.assign(w, { indexedDB: new idb.IDBFactory(), TextEncoder, TextDecoder, AbortController, confirm: () => true, fetch: async (path, init) => {
+    const request = new Request(new URL(path, 'https://test.local'), init);
+    requests.push(request);
+    if (storageUnavailable && new URL(request.url).pathname === '/api/rp-storage') return new Response(null, { status: 503 });
+    return worker.fetch(request, env, ctx);
+} });
 Object.defineProperty(w, 'crypto', { value: globalThis.crypto });
 const $ = id => w.document.getElementById(id);
 const settle = () => new Promise(r => setTimeout(r, 30));
@@ -31,6 +38,8 @@ const check = (ok, label) => { assert.ok(ok, label); checks++; };
 
 // 1. 无密码：锁卡出现，错误密码被拒，正确密码进入。
 await seed('星野', 3); await seed('绫地', 2);
+await bucket.put('rp-sync/v2/manifest.json', new Uint8Array(4));
+await bucket.put('rp-h3/jobs/1/video.mp4', new Uint8Array(5));
 w.eval(await readFile(new URL('../page/gallery.js', import.meta.url), 'utf8'));
 await until(() => !$('auth').classList.contains('hidden'), 'auth card');
 check($('app').classList.contains('hidden'), 'unauthenticated app hidden');
@@ -48,20 +57,45 @@ check(w.document.querySelectorAll('.album').length === 2, 'two character groups'
 check(w.document.querySelectorAll('.photo').length === 5, 'all tiles rendered under limit');
 check($('stats').textContent.startsWith('5 张图片'), 'stats count');
 check(w.document.querySelector('.album-title').textContent === '星野', 'group order by name');
+await until(() => !$('storageStats').classList.contains('hidden'), 'storage stats');
+check($('storageStats').textContent === 'R2 总占用 14 B / 10 GB（0% · 同步 4 B / 图片 5 B / 视频 5 B）', 'storage breakdown');
+const storageRequest = requests.find(request => new URL(request.url).pathname === '/api/rp-storage');
+check(storageRequest?.method === 'GET' && storageRequest.headers.get('x-rp-sync-password') === env.RP_SYNC_PASSWORD, 'storage request uses the sync password');
+const pills = [...$('charJump').querySelectorAll('.char-pill')];
+check(!$('charJump').classList.contains('hidden') && pills.map(pill => pill.textContent).join(', ') === '星野 (3), 绫地 (2)', 'two character jump pills');
+let jump;
+const secondAlbum = w.document.querySelector('section.album[data-character="绫地"]');
+secondAlbum.scrollIntoView = options => { jump = options; };
+pills[1].click();
+check(jump?.behavior === 'smooth' && jump.block === 'start', 'pill scrolls to its character album');
 
 // 3. 搜索过滤。
 $('filter').value = '绫地';
 $('filter').dispatchEvent(new w.Event('input', { bubbles: true }));
 await settle();
 check(w.document.querySelectorAll('.album').length === 1 && w.document.querySelector('.album-title').textContent === '绫地', 'search filters groups');
+check($('charJump').classList.contains('hidden'), 'one character hides jump bar');
 $('filter').value = '';
 $('filter').dispatchEvent(new w.Event('input', { bubbles: true }));
 await settle();
 
 // 4. 查看器：打开、计数、键盘翻页环绕、Esc 关闭。
-w.document.querySelector('.photo').click();
+const firstPhoto = w.document.querySelector('.photo');
+firstPhoto.click();
 await until(() => !$('viewer').classList.contains('hidden'), 'viewer open');
 check($('viewerCount').textContent === '1 / 5', 'viewer position');
+const original = new URL($('viewerImage').src);
+check($('sendToH3').getAttribute('href') === `/?h3Image=${encodeURIComponent(firstPhoto.dataset.key)}&h3Char=${encodeURIComponent('星野')}`, 'H3 link carries the original key and character');
+let blob, download, revoked;
+w.URL.createObjectURL = value => { blob = value; return 'blob:original'; };
+w.URL.revokeObjectURL = url => { revoked = url; };
+w.HTMLAnchorElement.prototype.click = function () { download = { href: this.href, name: this.download }; };
+$('downloadImage').click();
+await until(() => revoked, 'download object URL revoked');
+check(requests.some(request => request.url === original.href && request.method === 'GET'), 'download fetches the original');
+check(blob instanceof Blob && blob.type === 'image/png' && blob.size === 1, 'download uses the original image blob');
+check(download?.href === 'blob:original' && download.name === '星野-aaaaaaaa.png', 'download anchor has the character, short hash and extension');
+check(revoked === 'blob:original' && !w.document.querySelector('a[download]'), 'download cleans up the anchor and object URL');
 for (let i = 0; i < 5; i++) w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
 await settle();
 check($('viewerCount').textContent === '1 / 5', 'viewer wraps around');
@@ -81,11 +115,15 @@ check($('stats').textContent.startsWith('0 张图片'), 'stats after delete');
 check(w.document.body.classList.contains('delete-mode') === false, 'delete mode exits after success');
 check([...bucket.objects.keys()].filter(k => k.startsWith('rp-images/_deleted/')).length === 5, 'tombstones written');
 check($('notice').textContent === '删除完成。', 'success notice');
+await until(() => requests.some(request => new URL(request.url).pathname === '/api/rp-storage' && new URL(request.url).search === '?fresh=1'), 'storage refresh after delete');
 
 // 6. 限量渲染 + 显示更多 + 大批量删除按 15/批分块（免费版子请求上限）。
 await seed('批量角色', 20);
+storageUnavailable = true;
 $('refresh').click();
 await until(() => w.document.querySelectorAll('.photo').length === 8, 'initial page renders 8 of 20 (desktop limit)');
+await until(() => $('storageStats').classList.contains('hidden'), 'storage stats hidden after a failed request');
+storageUnavailable = false;
 for (let round = 0; round < 3 && w.document.querySelectorAll('.photo').length < 20; round++) {
     const more = w.document.querySelector('.album-more');
     if (!more) break;
@@ -103,4 +141,4 @@ check(bucket.calls.delete - before >= 2, 'bulk delete split into batches');
 check([...bucket.objects.keys()].filter(k => k.startsWith('rp-images/_deleted/') && k.includes('批量角色')).length === 20, 'all bulk tombstones');
 
 w.close(); await ctx.drain();
-console.log(`gallery: ${checks} auth, render, search, viewer, selection-delete and batch-split checks passed`);
+console.log(`gallery: ${checks} auth, storage, render, jump, viewer, download, selection-delete and batch-split checks passed`);

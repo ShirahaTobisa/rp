@@ -10,25 +10,43 @@ Object.assign(w, { indexedDB: new idb.IDBFactory(), TextEncoder, TextDecoder, Co
 Object.defineProperty(w, 'crypto', { value: globalThis.crypto });
 w.URL.createObjectURL = () => 'blob:test'; w.URL.revokeObjectURL = () => {};
 for (const file of ['core.js', 'client.js']) w.eval(await readFile(new URL('../page/' + file, import.meta.url), 'utf8'));
-const hooks = new Map(); let generated = 0;
-w.fetch = async () => { generated++; return new Response(new Uint8Array([1, 2]), { headers: { 'x-rp-image-key': encodeURIComponent('rp-images/characters/test/' + 'b'.repeat(64)) } }); };
+const hooks = new Map(), requests = [];
+let failNext = false;
+w.fetch = async (url, { method }) => {
+    requests.push({ url: url.href, method });
+    if (failNext) { failNext = false; return new Response(JSON.stringify({ error: 'upstream unavailable' }), { status: 502 }); }
+    return new Response(new Uint8Array([1, 2]), { headers: { 'x-rp-image-key': encodeURIComponent('rp-images/characters/test/' + 'b'.repeat(64)) } });
+};
 w.RPHubExternal = { version: 2, register: (key, fn) => hooks.set(key, fn), describeCard: () => ({ messageIndex: 0, occurrenceIndex: 0 }), installUi() {} };
 w.eval(await readFile(new URL('../page/images.js', import.meta.url), 'utf8'));
 const card = w.document.querySelector('.generated-image-card');
 const input = { card, requestUrl: 'https://test.local/api/rp-image?tag=test', characterId: 'char', characterName: 'test', storyScopeId: 'main', message: { id: 'm', content: 'image###test###' }, render() {} };
 let task = hooks.get('image-request')({ ...input, autoImageGen: false });
-await task.promise; assert.equal(generated, 0); assert.ok(task.job.suppressed);
+await task.promise; assert.equal(requests.length, 0); assert.ok(task.job.suppressed);
 task = hooks.get('image-request')({ ...input, autoImageGen: true });
-await task.promise; assert.equal(generated, 1); assert.equal(task.job.status, 'done');
+await task.promise; assert.equal(requests.length, 1); assert.equal(task.job.status, 'done');
 await w.RPH_MAGIC_FLUSH_IMAGES();
 const db = await w.RPClient.open('RPHubDB');
 let tx = db.transaction('store', 'readonly'), r = tx.objectStore('store').get('rp_hub_image_renders_char');
 let list = await w.RPClient.txDone(tx, () => r.result);
 assert.equal(list.length, 1); assert.ok(list[0].imageKey); assert.ok(!JSON.stringify(list).includes('token'));
 task = hooks.get('image-request')({ ...input, autoImageGen: false, fresh: true });
-await task.promise; assert.equal(generated, 1); assert.ok(task.job.imageUrl.includes('?key='));
+await task.promise; assert.equal(requests.length, 1); assert.ok(task.job.imageUrl.includes('?key='));
+
+const retryInput = { ...input, requestUrl: 'https://test.local/api/rp-image?tag=night%2C%20blue%20sky&model=test-model&steps=28&size=832x1216&token=secret', message: { id: 'retry', content: 'image###night, blue sky###' }, autoImageGen: true, fresh: false };
+failNext = true;
+const failed = hooks.get('image-request')(retryInput);
+assert.equal((await failed.promise).status, 'failed');
+const retried = hooks.get('image-request')(retryInput);
+assert.notEqual(retried, failed);
+assert.equal((await retried.promise).status, 'done');
+assert.equal(requests.length, 3);
+assert.equal(requests[1].method, 'POST');
+assert.deepEqual(requests[2], requests[1]);
+assert.equal(new URL(requests[2].url).searchParams.has('reroll_nonce'), false);
+
 await hooks.get('character-deleted')('char');
 tx = db.transaction('store', 'readonly'); r = tx.objectStore('store').get('rp_hub_image_renders_char');
 list = await w.RPClient.txDone(tx, () => r.result); assert.equal(list, undefined);
 db.close(); w.close();
-console.log('images: disabled generation, fixed records, existing image retention and character cleanup passed');
+console.log('images: disabled generation, fixed records, existing image retention, exact retry and character cleanup passed');

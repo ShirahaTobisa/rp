@@ -56,6 +56,7 @@
 
 ```
 rp-sync/v2/manifest.json        全量根清单（JSON，内含完整分片列表）
+rp-sync/v2/history.json         最近 2 个历史根清单（供回滚，清理分片时保留其引用块）
 rp-sync/v2/packs/<sha256>.bin   gzip 后内容寻址分片（customMetadata.entries = 记录数）
 ```
 
@@ -96,9 +97,10 @@ end:<db>                → databaseEnd 标记
 
 | 端点 | 方法 | 语义 |
 |---|---|---|
-| `/api/rp-sync` | POST | JSON 动作：`auth-status` / `status` / `commit` / `sweep` |
+| `/api/rp-sync` | POST | JSON 动作：`auth-status` / `status`（附 `history` 摘要）/ `commit` / `rollback` / `sweep` |
 | `/api/rp-sync/pack` | PUT | 上传一片（sha256 条件写、FixedLengthStream 定长直通、幂等 204） |
 | `/api/rp-sync/pack?c=` | GET | 下载一片（边缘 Cache API，immutable，需密码头） |
+| `/api/rp-storage` | GET | 汇总 `RP_SYNC_R2` 空间占用（`sync` / `images` / `videos` 拆分与 10GiB 配额占比，60s 内存缓存，需密码头） |
 
 认证：`RP_SYNC_PASSWORD` 设置后所有同步端点与图库管理端点要求 `x-rp-sync-password` 头。图库页面里图片经 fetch+blob 读取，密码不进 URL。
 
@@ -107,8 +109,8 @@ end:<db>                → databaseEnd 标记
 1. `RPHubExternal.flush()`（作者保存链路）→ `RPH_MAGIC_FLUSH_IMAGES`（图片记录落盘）→ 写屏障。
 2. buildSnapshot 增量准备；status 与准备并行不了的部分省略——准备完成后本地算根校验和。
 3. **无变化快速通道**（仅自动保存）：journal 已全部确认 + 未过 1 小时验证间隔 ⇒ 零网络直接 acknowledge。
-4. status 判等 ⇒ "已是最新"；否则并发 6 路 PUT 缺失分片 → commit（版本单调 + 缺包 409 带回 missing 补传，最多 3 轮）。
-5. commit 响应带 `reclaimed`：>0 或距上次清扫满 1 天 ⇒ sweep 兜底（清中断上传的孤儿，1 小时宽限）。
+4. status 判等 ⇒ "已是最新"；若云端 `entryCount >= 50` 且本地为空（`<= 10`）或条目与字节均暴跌至云端 40% 以下，自动保存熔断拦截并引导恢复，手动上传须明确确认（或 `force: true`）后才放行；否则并发 6 路 PUT 缺失分片 → commit（写入前将旧清单归入 `history.json` 保留最近 2 版，版本单调 + 缺包 409 带回 missing 补传，最多 3 轮）。
+5. commit 响应带 `reclaimed`：>0 或距上次清扫满 1 天 ⇒ sweep 兜底（清中断上传的孤儿，1 小时宽限；跳过当前与 `history.json` 仍引用的分片）。
 6. 本地分片缓存按新根修剪；acknowledge 水位。
 
 ### 3.5 多标签页与崩溃安全
@@ -123,15 +125,15 @@ end:<db>                → databaseEnd 标记
 - R2 键：`rp-images/characters/<角色名>/<签名sha256>`（缩略图 `thumbs/`、墓碑 `_deleted/`）。签名 provider 恒 `sta1n`——ynai/sta1n 共享内容寻址缓存，历史键稳定；参数表与默认值在 Worker 与 images.js 双写，parity 测试断言。
 - 生图只接受 POST（GET/HEAD 只读或 404，爬虫不扣费）；24MiB/16MiB/2MiB 有界读取；墓碑优先（删除后旧链接返回占位 SVG）。
 - 两阶段删除：先墓碑后台清理；每批 ≤15 目标（免费版 50 子请求上限内），清空角色游标续传。墓碑不参与分片回收。
-- **聊天卡片恒显原图**（懒加载 IntersectionObserver）；图库页自带按需缩略图回填（480px WebP，并发 3），与聊天互不影响。
+- **聊天卡片恒显原图**（懒加载 IntersectionObserver），生图失败卡片提供不改 tag 的「原样重试」；图库页自带按需缩略图回填（480px WebP，并发 3）、角色快捷定位、查看器原图下载与一键带图跳首页 H3 拍视频，与聊天互不影响。
 - ynai 端点只认 `page/config.json`，缺失时显式 503。
 
 ### H3 视频
 
-- 首页加载独立的 `h3-video.js`（v2.0），彻底移除悬浮球：侧边导航「H3 视频」与 DOM 锚点统一由 `rp-hub-v2.js` 治理并接受 `tests/author.mjs` 审计；Shadow DOM 抽屉跟随 `html[data-app-theme]` 与 `rphub-theme-change` 同步浅/深双主题，并在全站锁屏（`.rp-sync-lock`）期间禁止呼出。
-- 支持双轨分镜：`rp-hub-v2.js` 暴露 `h3Preset` 对接 RP-Hub 原生「预设管理」（`H3 视频分镜` 默认关闭，开启后高光时输出 `h3video###...###` 原生卡片，主按钮先进工作台确认）；历史/划词兜底分镜经 `h3Context` 读取真实 Vue 角色/用户/对话上下文，并支持独立的自定义分镜 API 覆盖。
+- 首页加载独立的 `h3-video.js`（v2.0），彻底移除悬浮球：侧边导航「H3 视频」与 DOM 锚点统一由 `rp-hub-v2.js` 治理并接受 `tests/author.mjs` 审计；Shadow DOM 抽屉跟随 `html[data-app-theme]` 与 `rphub-theme-change` 同步浅/深双主题，并在全站锁屏（`.rp-sync-lock`）期间禁止呼出；支持通过 `/?h3Image=...&h3Char=...` 承接图库页直传参考图、创作台内直选 R2 角色图库、成片当前帧/尾帧 `<canvas>` 抽帧续拍，以及后台任务完成/失败轻量浮窗通知。
+- 支持双轨分镜：`rp-hub-v2.js` 暴露 `h3Preset` 对接 RP-Hub 原生「预设管理」（`H3 视频分镜` 默认关闭，开启后高光时输出 `h3video###...###` 原生卡片，主按钮先进工作台确认）；历史/划词兜底分镜经 `h3Context` 读取真实 Vue 角色/用户/对话上下文，并支持独立的自定义分镜 API 覆盖；高级折叠区按预设暴露时长、补帧（`interpolate`）、自定义分辨率、采样步数与音视频参考，若上游返回可用 `upscale` 预设则对成片显示一键超分。
 - `/__h3/api/*` 与 `/__h3/media/*` 统一受 `H3_ACCESS_TOKEN || RP_SYNC_PASSWORD` 保护（支持 30 天 `__h3_auth` HttpOnly Cookie 静默衔接）。写请求严格校验同源或浏览器原生 `Sec-Fetch-Site: same-origin`。前端通过 `POST/DELETE /__h3/api/config` 提交自定义公网 HTTPS 接口地址与卡密，实时调 `/presets` 验真后仅写入当前浏览器 `__h3_base`/`__h3_card` HttpOnly Cookie（环境变量 `H3_BASE_URL`/`H3_CARD_CODE` 作兜底），`/presets` 具备 60s 内存缓存。
-- 复用 `RP_SYNC_R2`，键位于 `rp-h3/jobs/<id>/`（含 `video.mp4`、`poster.webp`、`meta.json`、`ctx.json`、`deleted`）。`/__h3/api/library` 单次 prefix 扫描同步过滤墓碑并支持游标分页（`cursor`/`limit`）与按 `characterName` 筛选。
+- 复用 `RP_SYNC_R2`，键位于 `rp-h3/jobs/<id>/`（含 `video.mp4`、`poster.webp`、`meta.json`、`ctx.json`、`deleted`）。`/__h3/api/library` 单次 prefix 扫描同步过滤墓碑并统计 `totalVideoBytes` 与可用角色列表，支持游标分页（`cursor`/`limit`）、按 `character` 筛选与关键词 `q` 搜索；`POST /__h3/api/jobs/batch-delete` 支持每批 ≤12 条批量删除。
 
 ## 5. 测试
 

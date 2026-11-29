@@ -66,6 +66,20 @@
         card.classList.toggle('is-generating', job.status === 'running');
         const button = card.querySelector(ANCHORS.reroll); if (button) button.disabled = job.status === 'running';
         const label = card.querySelector(ANCHORS.label); if (label) label.textContent = job.error || (job.status === 'done' ? '' : '生成中');
+        const retry = card.querySelector('.magic-image-retry-btn');
+        if (job.status === 'failed') {
+            if (!retry) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'magic-image-retry-btn';
+                button.textContent = '原样重试';
+                button.addEventListener('click', event => {
+                    event.preventDefault(); event.stopPropagation();
+                    if (!context(card)?.busy) load(card, card.dataset.imageRequest, false);
+                });
+                card.append(button);
+            }
+        } else retry?.remove();
         if (job.imageUrl) {
             const img = card.querySelector('img');
             if (img) { img.loading = 'lazy'; img.decoding = 'async'; if (imageObserver) { deferred.set(img, job.imageUrl); imageObserver.observe(img); } else img.src = job.imageUrl; }
@@ -222,6 +236,8 @@
             '.magic-scroll-button svg{width:1rem;height:1rem}',
             '.magic-scroll-button.is-visible{display:flex}',
             '.magic-scroll-sentinel{width:1px;height:1px;pointer-events:none}',
+            '.magic-image-retry-btn{position:absolute;right:8px;bottom:8px;z-index:4;padding:5px 9px;border:1px solid rgba(255,255,255,.35);border-radius:8px;background:rgba(15,23,42,.8);color:#fff;font-size:12px;font-weight:600;cursor:pointer}',
+            '.magic-image-retry-btn:hover{background:#1d4ed8}',
             '.magic-image-save-warning{position:absolute;bottom:8px;left:8px;right:8px;padding:5px 8px;border-radius:6px;background:#fff7ed;color:#9a3412;font-size:12px}',
             '.generated-image-card.is-generating ' + ANCHORS.reroll + '{opacity:.45;pointer-events:none}'
         ].join('');

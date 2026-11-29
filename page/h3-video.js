@@ -384,6 +384,23 @@
       font-size: 12.5px; font-weight: 650;
     }
     .filter-pill.active { background: var(--accent); border-color: transparent; color: var(--accent-text); }
+    .lib-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; align-items: center; }
+    #lib-search { grid-column: 1 / -1; }
+    .gallery-picker { display: grid; gap: 8px; }
+    .gallery-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+      gap: 6px; max-height: 250px; overflow: auto; padding: 3px;
+    }
+    .gallery-grid button { padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); }
+    .gallery-grid img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+    .h3-toast {
+      position: fixed; z-index: 10000; right: 12px; bottom: 16px;
+      display: flex; align-items: center; gap: 4px; max-width: calc(100vw - 24px);
+      padding: 4px; background: var(--surface); border: 1px solid var(--line-strong);
+      border-radius: 12px; box-shadow: var(--shadow);
+    }
+    dialog > .h3-toast { position: absolute; max-width: calc(100% - 24px); }
+    .h3-toast button:first-child { min-width: 0; text-align: start; white-space: normal; overflow-wrap: anywhere; }
     #jobs { display: grid; gap: 10px; }
     .job {
       min-width: 0; display: grid; gap: 8px; padding: 12px;
@@ -607,7 +624,17 @@
                 <div class="row">
                   <button class="btn sm" id="add-avatar" type="button" hidden>+ 角色头像</button>
                   <button class="btn sm" id="add-user-avatar" type="button" hidden>+ 我的头像</button>
+                  <button class="btn sm" id="pick-gallery" type="button" aria-controls="gallery-picker" aria-expanded="false">+ 图库选图</button>
                   <label class="btn sm photo" id="photo-label">从相册选图<input id="photos" type="file" accept="image/*" multiple aria-label="从相册选图"></label>
+                </div>
+                <div class="gallery-picker" id="gallery-picker" hidden>
+                  <div class="row">
+                    <button class="filter-pill" id="gallery-char" type="button">当前角色</button>
+                    <button class="filter-pill" id="gallery-all" type="button">全部角色</button>
+                    <button class="btn sm" id="gallery-close" type="button">关闭图库</button>
+                  </div>
+                  <p class="hint" id="gallery-status" role="status"></p>
+                  <div class="gallery-grid" id="gallery-grid" hidden></div>
                 </div>
               </div>
 
@@ -617,6 +644,27 @@
                   <div class="field" id="seconds-field" hidden>
                     <label for="opt-seconds">视频时长（秒）</label>
                     <select id="opt-seconds"></select>
+                  </div>
+                  <div class="field">
+                    <label for="opt-interpolate">补帧</label>
+                    <select id="opt-interpolate">
+                      <option value="">预设默认</option>
+                      <option value="true">开启补帧</option>
+                      <option value="false">关闭补帧</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="opt-resolution">分辨率</label>
+                    <select id="opt-resolution">
+                      <option value="">预设默认</option>
+                      <option value="720x1280">720 × 1280</option>
+                      <option value="1280x720">1280 × 720</option>
+                      <option value="1024x1024">1024 × 1024</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="opt-steps">采样步数</label>
+                    <input id="opt-steps" type="number" min="1" max="100" placeholder="预设默认">
                   </div>
                   <div class="field" id="ref-video-field" hidden>
                     <div class="field-head"><span class="field-label">参考视频（≤ 64 MB）</span><span class="hint" id="ref-video-count"></span></div>
@@ -640,13 +688,29 @@
               <button class="filter-pill active" id="filter-all" type="button">全部成片</button>
               <button class="filter-pill" id="filter-char" type="button"></button>
             </div>
+            <div class="lib-tools">
+              <select id="lib-char-select" aria-label="切换角色"><option value="">全部角色</option></select>
+              <button class="btn sm" id="lib-batch-toggle" type="button">批量管理</button>
+              <input id="lib-search" type="search" placeholder="搜索提示词或角色" aria-label="搜索提示词或角色">
+            </div>
+            <div class="row" id="lib-batch-bar" hidden>
+              <span class="hint" id="lib-batch-count">已选 0 条</span>
+              <button class="btn sm" id="lib-batch-all" type="button">全选当前</button>
+              <button class="btn sm danger" id="lib-batch-delete" type="button">删除选中</button>
+              <button class="btn sm" id="lib-batch-cancel" type="button">取消</button>
+            </div>
+            <p class="hint" id="lib-stats" hidden></p>
             <p class="hint" id="empty">这里会显示进行中的任务和已保存的成片。</p>
             <div id="jobs"></div>
             <button class="btn full" id="load-more" type="button" hidden>加载更多成片</button>
           </section>
         </div>
       </div>
-    </dialog>`;
+    </dialog>
+    <div class="h3-toast" id="h3-toast" hidden role="status" aria-live="polite">
+      <button class="btn sm" id="h3-toast-message" type="button"></button>
+      <button class="btn sm" id="h3-toast-close" type="button" aria-label="关闭通知">×</button>
+    </div>`;
 
   const DEFAULT_RPHUB_PRESET = [
     "[H3 视频高光分镜规则]",
@@ -735,9 +799,14 @@
   const mentions = $("#mentions");
   const addAvatar = $("#add-avatar");
   const addUserAvatar = $("#add-user-avatar");
+  const pickGallery = $("#pick-gallery");
+  const galleryPicker = $("#gallery-picker");
   const advancedBox = $("#advanced-box");
   const secondsField = $("#seconds-field");
   const optSeconds = $("#opt-seconds");
+  const optInterpolate = $("#opt-interpolate");
+  const optResolution = $("#opt-resolution");
+  const optSteps = $("#opt-steps");
   const refVideoField = $("#ref-video-field");
   const refVideoInput = $("#ref-video-input");
   const refAudioField = $("#ref-audio-field");
@@ -745,7 +814,10 @@
   const libFilters = $("#lib-filters");
   const filterAllBtn = $("#filter-all");
   const filterCharBtn = $("#filter-char");
+  const libCharSelect = $("#lib-char-select");
+  const libSearch = $("#lib-search");
   const loadMoreBtn = $("#load-more");
+  const toast = $("#h3-toast");
 
   const imgMentionRe = /@图片([0-9]+)/g;
   const anyMentionRe = /@(图片|视频|音频)([0-9]+)/g;
@@ -760,6 +832,8 @@
   const rendered = new Map();
   const jobActions = new Set();
   const libraryDeletes = new Set();
+  const libraryCharacters = new Set();
+  const batchIds = new Set();
 
   let status = null;
   let statusRequest = null;
@@ -774,9 +848,18 @@
   let libraryNextCursor = null;
   let libraryHasMore = false;
   let libraryFilterChar = "";
+  let libraryQuery = "";
+  let librarySearchTimer;
+  let batchMode = false;
+  let batchDeleting = false;
+  let allPresets = [];
   let presetChoices = [];
   let preferredPreset = "";
   let references = [];
+  let galleryGroups = [];
+  let galleryCurrent = "";
+  let galleryForChar = false;
+  let galleryLoading = false;
   let refVideos = [];
   let refAudios = [];
   let storyContext = null;
@@ -793,6 +876,8 @@
   let pollController = null;
   let lastLibraryRead = 0;
   let lastTrigger = null;
+  let toastTimer;
+  let toastJobId;
 
   const videoObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -992,11 +1077,10 @@
   });
 
   function applyPresets(list, persistCache = true) {
-    const filtered = (Array.isArray(list) ? list : []).filter((item) => item && item.available && item.inputKind !== "video");
-    if (!filtered.length) return false;
-    presetChoices = filtered;
+    allPresets = Array.isArray(list) ? list.filter(Boolean) : [];
+    presetChoices = allPresets.filter((item) => item.available && item.family !== "upscale" && item.inputKind !== "video");
     if (persistCache) {
-      try { localStorage.setItem(STORAGE_KEYS.presetsCache, JSON.stringify({ at: Date.now(), presets: filtered })); } catch {}
+      try { localStorage.setItem(STORAGE_KEYS.presetsCache, JSON.stringify({ at: Date.now(), presets: allPresets })); } catch {}
     }
     const mobilePreset = matchMedia("(max-width: 639px)").matches &&
       presetChoices.find((item) => ["standard_portrait", "easy_15_portrait"].includes(item.name));
@@ -1005,8 +1089,11 @@
     presetInput.replaceChildren(...presetChoices.map((item) => new Option(item.label, item.name)));
     presetInput.value = presetChoices.some((item) => item.name === prev) ? prev : fallback;
     renderComposer();
-    return true;
+    renderLibrary();
+    return presetChoices.length > 0;
   }
+
+  function findUpscalePreset() { return allPresets.find((item) => item.family === "upscale" && item.available) || null; }
 
   function loadCachedPresets() {
     try {
@@ -1071,11 +1158,13 @@
         serverCardConfigured: Boolean(res.serverCardConfigured)
       };
       baseUrlInput.value = res.baseUrl || res.defaultBaseUrl || "https://h3.coolhs.com";
+      allPresets = [];
       presetChoices = [];
       presetInput.replaceChildren();
       try { localStorage.removeItem(STORAGE_KEYS.presetsCache); } catch {}
       renderConnBox();
       renderComposer();
+      renderLibrary();
       if (status.cardConfigured) void prepareWorkspace();
       showNotice(status.cardConfigured ? "已清除本地配置，当前使用服务端默认配置。" : "已清除本地接口与卡密配置。");
     } catch (error) {
@@ -1112,6 +1201,7 @@
     renderConnBox();
     syncPresetToggleUi();
     if (needsUnlock) {
+      dismissToast();
       videoObserver.disconnect();
       for (const video of ui.querySelectorAll("video[src]")) {
         video.pause();
@@ -1154,10 +1244,9 @@
   async function prepareWorkspace() {
     syncPresetToggleUi();
     if (selectedTab === "library") {
-      renderLibraryFilters();
       renderLibrary();
       schedulePoll();
-      return refreshLibrary(true);
+      void refreshLibrary(true);
     }
     if (!status?.cardConfigured) {
       renderConnBox();
@@ -1167,7 +1256,9 @@
     const hadPresets = presetChoices.length > 0;
     if (!hadPresets) submit.textContent = "正在加载预设…";
     presetRequest = request("/presets").then((data) => {
-      if (!applyPresets(data.presets || [], true)) {
+      const hasPresets = applyPresets(data.presets || [], true);
+      if (selectedTab !== "compose") return;
+      if (!hasPresets) {
         showNotice("当前没有可用的视频预设。", true);
       } else if (hasExcessAssets()) {
         showNotice("当前预设支持的参考素材数量较少，请移除多余的参考图或音视频。", true);
@@ -1208,10 +1299,10 @@
     if (!dialog.open) {
       lastTrigger = source || document.activeElement;
       dialog.showModal();
+      dialog.append(toast);
     }
     selectTab(tab);
     if (!status || (status.authRequired && !status.authenticated)) void refreshStatus();
-    else if (status.authenticated) void prepareWorkspace();
   }
 
   window.RPH_H3_OPEN = openDrawer;
@@ -1225,6 +1316,7 @@
     }
   });
   dialog.addEventListener("close", () => {
+    ui.append(toast);
     stopCompilation();
     videoObserver.disconnect();
     for (const video of ui.querySelectorAll("video")) video.pause();
@@ -1286,8 +1378,44 @@
     for (const job of localJobs.values()) {
       if (!kept.includes(job)) localJobs.delete(job.id);
     }
-    try { localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(kept)); } catch {}
+    try {
+      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(kept));
+      localStorage.removeItem(STORAGE_KEYS.legacyHistory);
+    } catch {}
   }
+
+  function dismissToast() {
+    clearTimeout(toastTimer);
+    toast.hidden = true;
+  }
+
+  function showJobToast(job) {
+    if (isSiteLocked()) return;
+    toastJobId = job.id;
+    $("#h3-toast-message").textContent = job.status === "done"
+      ? (job.characterName ? "《" + job.characterName + "》" : "") + "视频已生成 · 点击观看"
+      : "视频生成失败：" + (job.error || "请查看任务详情");
+    clearTimeout(toastTimer);
+    toast.hidden = false;
+    toastTimer = setTimeout(dismissToast, 8000);
+  }
+
+  $("#h3-toast-close").addEventListener("click", (event) => {
+    event.stopPropagation();
+    dismissToast();
+  });
+  toast.addEventListener("click", () => {
+    dismissToast();
+    if (isSiteLocked()) return;
+    openDrawer("library");
+    const selector = '[data-job-id="' + toastJobId + '"]';
+    if (!$(selector) && (libraryFilterChar || libraryQuery)) {
+      clearTimeout(librarySearchTimer);
+      libSearch.value = "";
+      setLibraryFilters("", "");
+    }
+    $(selector)?.scrollIntoView?.({ block: "nearest" });
+  });
 
   function updateJob(data, fallbackPayload, fallbackCharacter = "") {
     const job = data.job;
@@ -1313,42 +1441,43 @@
       saveChecks.set(job.id, { count: 0, next: Date.now() + 30_000 });
     }
     writeHistory();
+    if (previous && active(previous) && (updated.status === "done" || updated.status === "failed") &&
+        (!dialog.open || selectedTab !== "library")) showJobToast(updated);
   }
 
   function renderLibraryFilters() {
     const charName = currentCharacterName();
     libFilters.hidden = !charName;
-    if (!charName) {
-      libraryFilterChar = "";
-      return;
-    }
     filterCharBtn.textContent = "当前角色：" + charName;
     filterAllBtn.classList.toggle("active", !libraryFilterChar);
-    filterCharBtn.classList.toggle("active", libraryFilterChar === charName);
+    filterCharBtn.classList.toggle("active", Boolean(charName && libraryFilterChar === charName));
+    const names = new Set([...libraryCharacters, charName, libraryFilterChar]);
+    for (const job of localJobs.values()) if (job.characterName) names.add(job.characterName);
+    names.delete("");
+    libCharSelect.replaceChildren(new Option("全部角色", ""),
+      ...Array.from(names).sort().map((name) => new Option(name, name)));
+    libCharSelect.value = libraryFilterChar;
   }
 
-  filterAllBtn.addEventListener("click", () => {
-    if (!libraryFilterChar) return;
-    libraryFilterChar = "";
+  function setLibraryFilters(character, query = libraryQuery) {
+    if (character === libraryFilterChar && query === libraryQuery) return;
+    libraryFilterChar = character;
+    libraryQuery = query;
+    batchIds.clear();
     libraryLoadedPages = 0;
     libraryNextCursor = null;
     libraryHasMore = false;
     libraryJobs.clear();
-    renderLibraryFilters();
     renderLibrary();
-    void refreshLibrary(true, false);
-  });
-  filterCharBtn.addEventListener("click", () => {
-    const charName = currentCharacterName();
-    if (!charName || libraryFilterChar === charName) return;
-    libraryFilterChar = charName;
-    libraryLoadedPages = 0;
-    libraryNextCursor = null;
-    libraryHasMore = false;
-    libraryJobs.clear();
-    renderLibraryFilters();
-    renderLibrary();
-    void refreshLibrary(true, false);
+    void refreshLibrary(true);
+  }
+
+  filterAllBtn.addEventListener("click", () => setLibraryFilters(""));
+  filterCharBtn.addEventListener("click", () => setLibraryFilters(currentCharacterName()));
+  libCharSelect.addEventListener("change", () => setLibraryFilters(libCharSelect.value));
+  libSearch.addEventListener("input", () => {
+    clearTimeout(librarySearchTimer);
+    librarySearchTimer = setTimeout(() => setLibraryFilters(libraryFilterChar, libSearch.value.trim()), 250);
   });
   loadMoreBtn.addEventListener("click", () => {
     if (libraryHasMore && libraryNextCursor) void refreshLibrary(true, true);
@@ -1370,13 +1499,15 @@
     libraryAppendInFlight = append;
     lastLibraryRead = Date.now();
     const activeFilter = libraryFilterChar;
+    const query = libraryQuery;
     const preserveDeepPages = background && !append && libraryLoadedPages > 1;
     const qs = new URLSearchParams({ limit: "20" });
     if (append && libraryNextCursor) qs.set("cursor", String(libraryNextCursor));
     if (activeFilter) qs.set("character", activeFilter);
+    if (query) qs.set("q", query);
     if (append) loadMoreBtn.disabled = true;
     const reqPromise = request("/library?" + qs.toString(), { signal: controller.signal }).then((data) => {
-      if (seq !== librarySeq || activeFilter !== libraryFilterChar) return;
+      if (seq !== librarySeq || activeFilter !== libraryFilterChar || query !== libraryQuery) return;
       const incoming = (data.items || []).filter((item) => Number.isSafeInteger(item.h3JobId) && !libraryDeletes.has(item.h3JobId));
       if (preserveDeepPages) {
         const incomingIds = new Set(incoming.map((item) => item.h3JobId));
@@ -1400,7 +1531,13 @@
           hasPoster: item.hasPoster, prompt: item.prompt, preset: item.preset,
           characterName: item.characterName || "", createdAt: item.createdAt
         });
+        if (item.characterName) libraryCharacters.add(item.characterName);
       }
+      for (const name of data.characters || []) if (name) libraryCharacters.add(name);
+      const stats = $("#lib-stats");
+      stats.hidden = !(data.totalCount > 0);
+      stats.textContent = stats.hidden ? "" :
+        "已归档 " + data.totalCount + " 条成片 · 视频占用 " + ((data.totalVideoBytes || 0) / 1048576).toFixed(2) + " MB";
       if (!preserveDeepPages) {
         libraryLoadedPages = append ? Math.max(1, libraryLoadedPages) + 1 : 1;
         libraryHasMore = Boolean(data.hasMore);
@@ -1592,7 +1729,8 @@
     const maxA = preset?.maxRefAudios ?? 0;
     const showV = maxV > 0 || refVideos.length > 0;
     const showA = maxA > 0 || refAudios.length > 0;
-    advancedBox.hidden = !durations.length && !showV && !showA;
+    advancedBox.hidden = !preset && !showV && !showA;
+    for (const control of [optInterpolate, optResolution, optSteps]) control.disabled = busy;
     if ((refVideos.length > maxV || refAudios.length > maxA) && !advancedBox.open) advancedBox.open = true;
 
     secondsField.hidden = !durations.length;
@@ -1681,6 +1819,7 @@
     addAvatar.disabled = busy || references.length >= referenceLimit();
     addUserAvatar.hidden = !optionalUserAvatar || references.some((ref) => ref.url === optionalUserAvatar.url);
     addUserAvatar.disabled = busy || references.length >= referenceLimit();
+    pickGallery.disabled = busy || references.length >= referenceLimit();
 
     excerptBanner.hidden = !lockedExcerpt;
     if (lockedExcerpt) {
@@ -1750,6 +1889,9 @@
   }
 
   prompt.addEventListener("input", promptEdited);
+  for (const control of [optSeconds, optInterpolate, optResolution, optSteps]) {
+    control.addEventListener("change", resetDraftKey);
+  }
   presetInput.addEventListener("change", () => {
     preferredPreset = presetInput.value;
     resetDraftKey();
@@ -1781,6 +1923,83 @@
     renderComposer();
     showNotice("");
   });
+
+  function galleryReference(key) {
+    return { url: location.origin + "/image/api/image?key=" + encodeURIComponent(key), role: "构图插图", label: "构图插图" };
+  }
+
+  function closeGallery() {
+    galleryPicker.hidden = true;
+    pickGallery.setAttribute("aria-expanded", "false");
+  }
+
+  function renderGalleryPicker() {
+    const grid = $("#gallery-grid");
+    const groups = galleryForChar ? galleryGroups.filter((group) => group.name === galleryCurrent) : galleryGroups;
+    const tiles = groups.flatMap((group) => group.images.map((img) => {
+      const ref = galleryReference(img.key);
+      const button = element("button");
+      button.type = "button";
+      button.setAttribute("aria-label", "选用「" + group.name + "」的图片");
+      const thumb = element("img");
+      thumb.alt = group.name;
+      thumb.loading = "lazy";
+      thumb.onerror = () => {
+        thumb.onerror = null;
+        thumb.src = ref.url;
+      };
+      thumb.src = "/image/api/thumb?key=" + encodeURIComponent(img.key);
+      button.append(thumb);
+      button.addEventListener("click", () => {
+        if (pickGallery.disabled) return;
+        references.push(ref);
+        closeGallery();
+        resetDraftKey();
+        renderComposer();
+        showNotice("");
+      });
+      return button;
+    }));
+    grid.replaceChildren(...tiles);
+    grid.hidden = !tiles.length;
+    $("#gallery-status").textContent = tiles.length ? "" : "暂无可选图片。";
+    $("#gallery-char").disabled = !galleryCurrent || !galleryGroups.length;
+    $("#gallery-all").disabled = !galleryGroups.length;
+    $("#gallery-char").classList.toggle("active", galleryForChar);
+    $("#gallery-all").classList.toggle("active", !galleryForChar);
+  }
+
+  pickGallery.addEventListener("click", async () => {
+    if (!galleryPicker.hidden) { closeGallery(); return; }
+    galleryPicker.hidden = false;
+    pickGallery.setAttribute("aria-expanded", "true");
+    if (galleryLoading) return;
+    galleryLoading = true;
+    $("#gallery-char").disabled = $("#gallery-all").disabled = true;
+    $("#gallery-grid").hidden = true;
+    $("#gallery-grid").replaceChildren();
+    const hint = $("#gallery-status");
+    hint.textContent = "正在加载图库…";
+    const character = storyContext?.character?.name || currentCharacterName();
+    galleryCurrent = character.normalize("NFKC").trim()
+      .replace(/[\\/:*?"<>|#%&{}$!`'@+=\s]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 96);
+    try {
+      const response = await fetch("/image/api/library", { headers: { "x-rp-sync-password": readSitePassword() } });
+      if (response.status === 404) { hint.textContent = "当前站点未启用 R2 图库"; return; }
+      if (!response.ok) throw new Error("图库加载失败（HTTP " + response.status + "）");
+      galleryGroups = (await response.json()).characters;
+      galleryForChar = galleryGroups.some((group) => group.name === galleryCurrent && group.images.length);
+      renderGalleryPicker();
+    } catch (error) {
+      hint.textContent = error.message;
+    } finally {
+      galleryLoading = false;
+    }
+  });
+  $("#gallery-close").addEventListener("click", closeGallery);
+  $("#gallery-char").addEventListener("click", () => { galleryForChar = true; renderGalleryPicker(); });
+  $("#gallery-all").addEventListener("click", () => { galleryForChar = false; renderGalleryPicker(); });
+
   clearExcerptBtn.addEventListener("click", () => {
     lockedExcerpt = "";
     if (storyContext?.text) prompt.value = storyContext.text;
@@ -2224,6 +2443,14 @@
       prompt.focus();
       return;
     }
+    const rawSteps = optSteps.value.trim();
+    const stepsValue = rawSteps ? Number(rawSteps) : null;
+    if (rawSteps && (!Number.isSafeInteger(stepsValue) || stepsValue < 1 || stepsValue > 100)) {
+      showNotice("采样步数需为 1–100 的整数。", true);
+      if (!advancedBox.open) advancedBox.open = true;
+      optSteps.focus();
+      return;
+    }
     submitting = true;
     renderComposer();
     try {
@@ -2246,6 +2473,9 @@
       showNotice("正在提交 H3 视频任务…");
       const payload = { preset: presetInput.value, prompt: text, images };
       if (!secondsField.hidden && Number(optSeconds.value) > 0) payload.seconds = Number(optSeconds.value);
+      if (optInterpolate.value) payload.interpolate = optInterpolate.value === "true";
+      if (optResolution.value) [payload.width, payload.height] = optResolution.value.split("x").map(Number);
+      if (stepsValue !== null) payload.sampler_steps = stepsValue;
       if (refVideoRefs.length) payload.ref_videos = refVideoRefs;
       if (refAudioRefs.length) payload.ref_audios = refAudioRefs;
       const charName = storyContext?.character?.name || currentCharacterName();
@@ -2275,13 +2505,14 @@
     }
   });
 
-  function populateComposer(text, refs, preset, source, { context = null, avatar = null, userAvatar = null, excerpt = "" } = {}) {
+  function populateComposer(text, refs, preset, source, { context = null, avatar = null, userAvatar = null, excerpt = "", keepReferences = false } = {}) {
     openDrawer("compose", source);
     if (submitting) {
       showNotice("请等待当前任务提交完成。");
       return;
     }
     stopCompilation();
+    closeGallery();
     removeReferences();
     clearExtraMedia();
     if (preset && presetChoices.some((item) => item.name === preset)) presetInput.value = preset;
@@ -2295,15 +2526,130 @@
     includePrev.checked = false;
     focusNote.value = "";
     const limit = referenceLimit();
-    references = refs.slice(0, limit);
+    references = keepReferences ? refs : refs.slice(0, limit);
     renderComposer();
-    if (refs.length > limit) showNotice("已添加至当前预设的图片上限。");
+    if (!keepReferences && refs.length > limit) showNotice("已添加至当前预设的图片上限。");
   }
 
   function recompose(job, source) {
     const refs = (job.input?.images || []).map((uploaded) => ({ uploaded, role: "构图插图", label: "构图插图" }));
     populateComposer(job.input?.prompt ?? job.prompt, refs, job.input?.preset || job.preset, source);
   }
+
+  function waitForVideo(video, event, timeoutMs = 15_000) {
+    if (video.error) return Promise.reject(new Error("无法读取视频画面。"));
+    return new Promise((resolve, reject) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error("读取视频画面超时，请稍后重试。"));
+      }, timeoutMs);
+      video.addEventListener(event, () => { clearTimeout(timer); controller.abort(); resolve(); }, { signal: controller.signal });
+      video.addEventListener("error", () => {
+        clearTimeout(timer);
+        controller.abort();
+        reject(new Error("无法读取视频画面。"));
+      }, { signal: controller.signal });
+    });
+  }
+
+  async function captureVideoFrame(card, job, button) {
+    const video = card.querySelector("video");
+    button.disabled = true;
+    try {
+      if (!video.paused) video.pause();
+      video.preload = "auto";
+      if (!video.hasAttribute("src")) video.src = video.dataset.src;
+      if (video.readyState < 2) await waitForVideo(video, "loadeddata");
+      if (video.currentTime <= 0.05 && Number.isFinite(video.duration) && video.duration > 0.25) {
+        const seeked = waitForVideo(video, "seeked");
+        video.currentTime = Math.max(0, video.duration - 0.15);
+        await seeked;
+      }
+      if (!video.videoWidth || !video.videoHeight) throw new Error("无法截取视频画面。");
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+      if (!blob) throw new Error("无法截取视频画面。");
+      const name = "frame-" + job.id + ".jpg";
+      const file = typeof File === "function" ? new File([blob], name, { type: blob.type }) : Object.assign(blob, { name });
+      if (isSiteLocked()) return;
+      if (submitting) { showNotice("请等待当前任务提交完成。"); return; }
+      const objectUrl = URL.createObjectURL(file);
+      const context = job.characterName ? { character: { name: job.characterName } } : null;
+      populateComposer("@图片1 承接上一幕画面，", [{ file, url: objectUrl, objectUrl, name, role: "构图插图", label: "构图插图" }],
+        job.preset, button, { context, keepReferences: true });
+      showNotice("已截取视频画面作为 @图片1，可继续编写下一幕剧情。");
+    } catch (error) {
+      showNotice(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function removeJob(id) {
+    if (libraryRequest) libraryDeletes.add(id);
+    localJobs.delete(id);
+    libraryJobs.delete(id);
+    saveChecks.delete(id);
+    batchIds.delete(id);
+  }
+
+  function renderBatchBar() {
+    $("#lib-batch-bar").hidden = !batchMode;
+    $("#lib-batch-toggle").disabled = batchMode;
+    $("#lib-batch-count").textContent = "已选 " + batchIds.size + " 条";
+    $("#lib-batch-all").disabled = batchDeleting || !$("#jobs input[type=checkbox]:enabled");
+    $("#lib-batch-delete").disabled = batchDeleting || !batchIds.size;
+    $("#lib-batch-cancel").disabled = batchDeleting;
+  }
+
+  $("#lib-batch-toggle").addEventListener("click", () => { batchMode = true; renderLibrary(); });
+  $("#lib-batch-cancel").addEventListener("click", () => {
+    batchMode = false;
+    batchIds.clear();
+    renderLibrary();
+  });
+  $("#lib-batch-all").addEventListener("click", () => {
+    for (const checkbox of ui.querySelectorAll("#jobs input[type=checkbox]:enabled")) {
+      checkbox.checked = true;
+      batchIds.add(Number(checkbox.closest(".job").dataset.jobId));
+    }
+    renderBatchBar();
+  });
+  $("#lib-batch-delete").addEventListener("click", async () => {
+    if (batchDeleting) return;
+    const ids = [...batchIds].filter((id) => !jobActions.has(id));
+    if (!ids.length || !confirm("删除选中的 " + ids.length + " 条任务及成片？")) return;
+    batchDeleting = true;
+    for (const id of ids) jobActions.add(id);
+    renderLibrary();
+    showNotice("正在删除选中的任务…");
+    let deletedCount = 0;
+    const failed = [];
+    for (let i = 0; i < ids.length; i += 12) {
+      const chunk = ids.slice(i, i + 12);
+      try {
+        const data = await post("/jobs/batch-delete", { ids: chunk });
+        for (const id of data.deleted) removeJob(id);
+        deletedCount += data.deleted.length;
+        failed.push(...data.failed);
+      } catch (error) {
+        failed.push(...chunk.map((id) => ({ id, error: error.message })));
+      }
+    }
+    for (const id of ids) jobActions.delete(id);
+    writeHistory();
+    batchIds.clear();
+    batchDeleting = false;
+    batchMode = false;
+    renderLibrary();
+    schedulePoll();
+    await refreshLibrary(true);
+    showNotice("已删除 " + deletedCount + " 条。" + (failed.length ? " " + failed.length + " 条删除失败：" + failed[0].error : ""), Boolean(failed.length));
+  });
 
   async function runJobAction(job, action) {
     if (jobActions.has(job.id)) return;
@@ -2314,12 +2660,19 @@
     try {
       if (action === "delete") {
         await request("/jobs/" + job.id, { method: "DELETE" });
-        if (libraryRequest) libraryDeletes.add(job.id);
-        localJobs.delete(job.id);
-        libraryJobs.delete(job.id);
-        saveChecks.delete(job.id);
+        removeJob(job.id);
         writeHistory();
         showNotice("已删除。");
+      } else if (action === "upscale") {
+        const up = findUpscalePreset();
+        showNotice("正在上传成片以进行超分…");
+        const response = await fetch(mediaPath(job.id) + "?kind=video");
+        if (!response.ok) throw new Error("无法读取成片（HTTP " + response.status + "）");
+        if (Number(response.headers.get("Content-Length")) > MAX_BYTES.video) throw new Error("超分视频最大为 64 MB。");
+        const video = await uploadAsset({ file: await response.blob(), name: "video-" + job.id + ".mp4" }, "video");
+        const payload = { preset: up.name, video, prompt: job.prompt, characterName: job.characterName };
+        updateJob(await post("/jobs", payload), payload, job.characterName);
+        showNotice("超分任务已提交，正在后台生成。");
       } else {
         const body = action === "persist" && job.characterName ? { characterName: job.characterName } : {};
         const data = await post("/jobs/" + job.id + "/" + action, body);
@@ -2337,9 +2690,22 @@
 
   function jobCard(job) {
     const card = element("article", "job");
+    card.dataset.jobId = job.id;
     const heading = element("div", "job-heading");
     const meta = element("div", "job-meta");
-    const name = presetChoices.find((item) => item.name === job.preset)?.label || job.preset || "视频任务";
+    const name = allPresets.find((item) => item.name === job.preset)?.label || job.preset || "视频任务";
+    if (batchMode) {
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.disabled = batchDeleting || jobActions.has(job.id);
+      checkbox.setAttribute("aria-label", "选择任务 " + job.id);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) batchIds.add(job.id);
+        else batchIds.delete(job.id);
+        renderBatchBar();
+      });
+      meta.append(checkbox);
+    }
     meta.append(element("h3", "", name));
     if (job.characterName) meta.append(element("span", "char-tag", job.characterName));
     const labels = { pending: "排队中", running: "生成中", done: "已完成", failed: "失败", cancelled: "已取消", expired: "已过期" };
@@ -2389,6 +2755,10 @@
       actions.append(link);
       if (status?.r2Enabled && !job.persisted) actionButton("存到 R2", "soft", () => runJobAction(job, "persist"));
     }
+    if (job.status === "done" && job.hasVideo) {
+      actionButton("截帧续拍", "", (button) => captureVideoFrame(card, job, button));
+      if (findUpscalePreset()) actionButton("超分", "", () => runJobAction(job, "upscale"));
+    }
     if (active(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"));
     actionButton("再来一条", "", (button) => recompose(job, button));
     actionButton("删除", "danger", () => runJobAction(job, "delete"));
@@ -2398,12 +2768,15 @@
 
   function renderLibrary() {
     if (!host.isConnected) return;
+    renderLibraryFilters();
     const entries = new Map();
+    const query = libraryQuery.toLowerCase();
+    const matchesQuery = (job) => !query || [job.prompt, job.characterName].some((value) => String(value || "").toLowerCase().includes(query));
     for (const [id, job] of localJobs) {
-      if (!libraryFilterChar || active(job) || job.characterName === libraryFilterChar) entries.set(id, job);
+      if ((!libraryFilterChar || active(job) || job.characterName === libraryFilterChar) && matchesQuery(job)) entries.set(id, job);
     }
     for (const [id, shared] of libraryJobs) {
-      if (!libraryFilterChar || shared.characterName === libraryFilterChar) {
+      if ((!libraryFilterChar || shared.characterName === libraryFilterChar) && matchesQuery(shared)) {
         entries.set(id, { ...entries.get(id), ...shared });
       }
     }
@@ -2422,15 +2795,18 @@
     emptyEl.hidden = entries.size > 0;
     if (!entries.size && libraryFilterChar && libraryHasMore) {
       emptyEl.textContent = "最近一批归档中暂无「" + libraryFilterChar + "」的成片，可点下方继续扫描更早记录。";
+    } else if (!entries.size && libraryQuery) {
+      emptyEl.textContent = libraryHasMore ? "暂无匹配结果，可点下方继续扫描更早记录。" : "未找到匹配的任务或成片。";
     } else {
       emptyEl.textContent = "这里会显示进行中的任务和已保存的成片。";
     }
-    loadMoreBtn.textContent = libraryFilterChar ? "继续查找该角色更早成片" : "加载更多成片";
+    loadMoreBtn.textContent = libraryFilterChar ? "继续查找该角色更早成片" : libraryQuery ? "继续搜索更早成片" : "加载更多成片";
     loadMoreBtn.hidden = !libraryHasMore;
 
     const container = $("#jobs");
     for (const [id, item] of rendered) {
       if (!entries.has(id)) {
+        batchIds.delete(id);
         const video = item.node.querySelector("video");
         if (video) videoObserver.unobserve(video);
         item.node.remove();
@@ -2443,8 +2819,8 @@
       return b.id - a.id;
     });
     for (const job of sorted) {
-      const label = presetChoices.find((item) => item.name === job.preset)?.label;
-      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled]);
+      const label = allPresets.find((item) => item.name === job.preset)?.label;
+      const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled, findUpscalePreset()?.name, batchMode, batchDeleting]);
       let item = rendered.get(job.id);
       if (!item || item.key !== key) {
         const node = jobCard(job);
@@ -2461,9 +2837,12 @@
         item = { key, node };
         rendered.set(job.id, item);
       }
+      const checkbox = item.node.querySelector("input[type=checkbox]");
+      if (checkbox) checkbox.checked = batchIds.has(job.id);
       if (item.node !== position) container.insertBefore(item.node, position);
       position = item.node.nextSibling;
     }
+    renderBatchBar();
     if (dialog.open && selectedTab === "library" && status?.authenticated) {
       for (const video of container.querySelectorAll("video:not([src])")) {
         videoObserver.observe(video);
@@ -2969,6 +3348,7 @@
     for (const body of bodiesToHydrate) hydrateInlineStoryboardCards(body);
     if (lockSeen && isSiteLocked()) {
       hideSelectionPill();
+      dismissToast();
       if (dialog.open) dialog.close();
     }
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "src"] });
@@ -2978,5 +3358,17 @@
   loadHistory();
   renderComposer();
   renderLibrary();
+  const handoff = new URL(location.href);
+  const imageKey = handoff.searchParams.get("h3Image");
+  if (!isSiteLocked() && imageKey?.startsWith("rp-images/characters/")) {
+    const name = handoff.searchParams.get("h3Char");
+    handoff.searchParams.delete("h3Image");
+    handoff.searchParams.delete("h3Char");
+    window.history.replaceState(window.history.state, "", handoff);
+    populateComposer("@图片1 ", [galleryReference(imageKey)], null, null, {
+      context: name ? { character: { name } } : null,
+      keepReferences: true
+    });
+  }
   void refreshStatus();
 })();

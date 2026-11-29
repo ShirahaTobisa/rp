@@ -53,6 +53,70 @@ const wrong = new Uint8Array(bytes); wrong[0] ^= 1;
 const wrongChecksum = await C.hash(wrong);
 const wrongPath = '/api/rp-sync/pack?' + new URLSearchParams({ checksum: wrongChecksum, length: String(bytes.length + 1), entries: '1' });
 check((await call(wrongPath, { method: 'PUT', body: wrong })).status === 409, 'length mismatch');
+const storage = async (fresh = false) => (await call('/api/rp-storage' + (fresh ? '?fresh=1' : ''))).json();
+const packKey = p => 'rp-sync/v2/packs/' + p.checksum + '.bin';
+const historyVersions = result => result.history.map(h => h.version);
+const status = async () => (await post({ action: 'status' })).json();
+const commit = async (version, packs) => {
+    const manifest = { ...root, version, packs, totalBytes: packs.reduce((sum, p) => sum + p.length, 0), entryCount: packs.length };
+    manifest.checksum = await C.hash(C.checksumSource(manifest));
+    const response = await post({ action: 'commit', manifest });
+    assert.equal(response.status, 200);
+    return response.json();
+};
+const added = await Promise.all(Array.from({ length: 9 }, async (_, i) => {
+    const data = await C.compress(new TextEncoder().encode(String(i)));
+    const p = { bucket: 'test-' + i, checksum: await C.hash(data), length: data.length, entries: 1 };
+    await bucket.put(packKey(p), data);
+    return p;
+}));
+const [b, shared, c, d, ...extraPacks] = added;
+assert.deepEqual(historyVersions(await status()), []);
+assert.deepEqual(historyVersions(await commit(2, [b, shared])), [1]);
+assert.deepEqual(historyVersions(await commit(3, [pack])), [2, 1]);
+const v4 = await commit(4, [c, shared, ...extraPacks]);
+assert.deepEqual(historyVersions(v4), [3, 2], 'newest version of repeated content is kept');
+assert.deepEqual(v4.history[0], { version: 3, updatedAt: root.updatedAt, totalBytes: root.totalBytes, entryCount: 1, checksum: root.checksum, packCount: 1 });
+const orphan = 'rp-sync/v2/packs/' + 'f'.repeat(64) + '.bin';
+await bucket.put(orphan, 'orphan');
+for (const key of [orphan, packKey(pack), packKey(b), ...v4.manifest.packs.map(packKey)]) bucket.objects.get(key).uploaded = new Date(Date.now() - 7200000);
+const beforeSweep = await storage();
+assert.equal((await (await post({ action: 'sweep' })).json()).deleted, 1);
+assert.equal((await storage()).totalBytes, beforeSweep.totalBytes - 'orphan'.length);
+for (const p of [pack, ...v4.manifest.packs, b]) assert.ok(bucket.objects.has(packKey(p)), 'sweep preserves referenced packs');
+const v5 = await commit(5, [d]);
+assert.deepEqual(historyVersions(v5), [4, 3], 'history capped at two snapshots');
+assert.ok(!bucket.objects.has(packKey(b)) && bucket.objects.has(packKey(shared)), 'commit reclaims only packs absent from all retained snapshots');
+assert.equal((await post({ action: 'rollback', version: 2 })).status, 404);
+await bucket.delete(packKey(pack));
+const incomplete = await post({ action: 'rollback', version: 3 });
+assert.equal(incomplete.status, 409);
+assert.deepEqual((await incomplete.json()).missing, [checksum]);
+assert.deepEqual(await status(), { ok: true, manifest: v5.manifest, history: v5.history });
+await bucket.put(packKey(pack), bytes);
+await storage(true);
+const beforeRollback = bucket.calls.list;
+const rolled = await (await post({ action: 'rollback', version: 3 })).json();
+assert.ok(rolled.rolledBack);
+assert.equal(rolled.manifest.version, 6);
+assert.equal((await C.validateManifest(rolled.manifest)).checksum, root.checksum);
+assert.equal(await C.hash(bucket.objects.get(packKey(pack)).bytes), checksum);
+assert.deepEqual(historyVersions(rolled), [5, 4]);
+assert.deepEqual(await status(), { ok: true, manifest: rolled.manifest, history: rolled.history });
+await storage();
+assert.equal(bucket.calls.list, beforeRollback + 3, 'rollback invalidates overview');
+const listed = bucket.calls.list;
+const byChecksum = await (await post({ action: 'rollback', checksum: v4.manifest.checksum })).json();
+assert.equal(byChecksum.manifest.version, 7);
+assert.equal(byChecksum.manifest.checksum, v4.manifest.checksum);
+assert.equal(bucket.calls.list, listed + 1, 'rollback verifies larger pack sets via R2 list');
+
+check((await call('/api/rp-storage', {}, false)).status === 401, 'storage overview requires password');
+check((await call('/api/rp-storage', { method: 'POST' })).status === 405, 'storage overview is GET only');
+await bucket.put('rp-h3/jobs/1/video.mp4', 'video');
+await bucket.put('rp-h3/jobs/1/meta.json', '{}');
+await bucket.put('rp-h3/jobs/01/video.mp4', 'extra');
+await bucket.put('unrelated', 'outside the scanned prefixes');
 const imageKey = 'rp-images/characters/test/' + 'a'.repeat(64);
 await bucket.put(imageKey, new Uint8Array([1, 2, 3]), { httpMetadata: { contentType: 'image/png' } });
 const image = await call('/image/api/image?key=' + imageKey, {}, false);
@@ -60,7 +124,31 @@ check(image.status === 200 && (await image.arrayBuffer()).byteLength === 3, 'gal
 check((await call('/image/api/image?key=' + imageKey, { headers: { 'if-none-match': image.headers.get('etag') } })).status === 304, 'R2 conditional get');
 const thumbPath = '/image/api/thumb?key=' + imageKey;
 check((await call(thumbPath, { method: 'PUT', headers: { 'content-type': 'image/webp' }, body: new Uint8Array([4, 5]) }, false)).status === 401, 'thumbnail upload requires password');
+const now = Date.now;
+let time = now();
+Date.now = () => time;
+try {
+    const overview = await storage();
+    const syncBytes = [...bucket.objects.values()].filter(o => o.key.startsWith('rp-sync/v2/')).reduce((sum, o) => sum + o.bytes.length, 0);
+    assert.deepEqual(overview, { ok: true, quotaBytes: 10 * 1024 ** 3, totalBytes: syncBytes + 15, totalHuman: ((syncBytes + 15) / 1024).toFixed(1) + ' KB', percent: 0, warning: false, truncated: false, breakdown: {
+        sync: { bytes: syncBytes, human: (syncBytes / 1024).toFixed(1) + ' KB', count: added.length },
+        images: { bytes: 3, human: '3 B', count: 1 },
+        videos: { bytes: 12, human: '12 B', count: 1 }
+    } });
+    const lists = bucket.calls.list;
+    await bucket.put('rp-h3/jobs/1/poster.webp', 'poster');
+    time += 59999;
+    assert.deepEqual(await storage(), overview);
+    assert.equal(bucket.calls.list, lists);
+    time++;
+    assert.equal((await storage()).totalBytes, overview.totalBytes + 6);
+    assert.equal(bucket.calls.list, lists + 3);
+    await bucket.put('rp-h3/jobs/1/ctx.json', '{}');
+    assert.equal((await storage(true)).totalBytes, overview.totalBytes + 8);
+    assert.equal(bucket.calls.list, lists + 6);
+} finally { Date.now = now; }
 check((await call(thumbPath, { method: 'PUT', headers: { 'content-type': 'image/webp' }, body: new Uint8Array([4, 5]) })).status === 200, 'authenticated thumbnail upload');
+assert.deepEqual((await storage()).breakdown.images, { bytes: 5, human: '5 B', count: 1 }, 'thumbnail upload invalidates overview');
 check((await call(thumbPath, {}, false)).status === 200, 'thumbnail reads without password');
 // 免费版每请求 50 个子请求上限（R2 操作计入）：一批 15 张 × 3 操作 + list 才稳在限内。
 check((await call('/image/api/delete', { method: 'POST', body: JSON.stringify({ keys: Array.from({ length: 16 }, () => imageKey) }) })).status === 400, 'delete batch above 15 is rejected to stay under the free-plan subrequest cap');
@@ -68,6 +156,22 @@ const deleteKeys = [imageKey, 'rp-images/thumbs/test/' + 'a'.repeat(64) + '.webp
 bucket.faults.set('delete:' + deleteKeys.join(','), new Error('injected physical delete failure'));
 const removed = await (await call('/image/api/delete', { method: 'POST', body: JSON.stringify({ keys: [imageKey] }) })).json();
 check(removed.acceptedKeys.includes(imageKey) && removed.pendingCleanup.includes(imageKey), 'tombstone success reported despite physical deletion failure');
+assert.equal((await storage()).breakdown.images.bytes, 6, 'tombstone write invalidates overview despite failed physical delete');
+const bucketList = bucket.list;
+const scans = [];
+bucket.list = async ({ prefix, cursor, limit }) => {
+    scans.push(prefix);
+    assert.equal(limit, 1000);
+    return { objects: [{ key: prefix + '1/video.mp4', size: prefix === 'rp-h3/jobs/' ? 1024 ** 3 : 0 }], truncated: true, cursor: String(Number(cursor || 0) + 1) };
+};
+try {
+    const capped = await storage(true);
+    assert.equal(capped.truncated, true);
+    assert.equal(capped.warning, true);
+    assert.equal(capped.percent, 80);
+    assert.equal(capped.totalHuman, '8.0 GB');
+    assert.deepEqual(scans, ['rp-sync/v2/', 'rp-images/', 'rp-h3/jobs/'].flatMap(prefix => Array(8).fill(prefix)));
+} finally { bucket.list = bucketList; }
 const afterDelete = await call('/image/api/image?key=' + imageKey, {}, false);
 check(afterDelete.headers.get('content-type').includes('svg'), 'deleted original is hidden');
 check((await call(thumbPath, {}, false)).status === 404, 'deleted thumbnail is hidden');

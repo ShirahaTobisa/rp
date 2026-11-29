@@ -5,16 +5,17 @@
     const key = 'rp_hub_sync_password_v1';
     const $ = id => document.getElementById(id);
     const authBox = $('auth'), appBox = $('app'), library = $('library');
-    const stats = $('stats'), notice = $('notice'), filter = $('filter');
+    const stats = $('stats'), storageStats = $('storageStats'), notice = $('notice'), filter = $('filter'), charJump = $('charJump');
     const deleteModeButton = $('deleteMode'), cancelDeleteButton = $('cancelDelete'), deleteSelectedButton = $('deleteSelected');
     const selectionCount = $('selectionCount');
     const viewer = $('viewer'), viewerImage = $('viewerImage'), viewerTitle = $('viewerTitle'), viewerCount = $('viewerCount');
+    const viewerNotice = $('viewerNotice'), sendToH3 = $('sendToH3');
     const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const formatBytes = value => { let n = Number(value) || 0; if (n < 1024) return n + ' B'; const units = ['KB', 'MB', 'GB']; let index = -1; do { n /= 1024; index++; } while (n >= 1024 && index < units.length - 1); return n.toFixed(1) + ' ' + units[index]; };
     const thumbUrl = imageKey => '/image/api/thumb?key=' + encodeURIComponent(imageKey);
     const originalUrl = imageKey => '/image/api/image?key=' + encodeURIComponent(imageKey);
     async function request(path, options = {}) {
-        const response = await fetch('/image/api/' + path, { ...options, headers: { 'x-rp-sync-password': localStorage.getItem(key) || '', ...options.headers } });
+        const response = await fetch(path.startsWith('/') ? path : '/image/api/' + path, { ...options, headers: { 'x-rp-sync-password': localStorage.getItem(key) || '', ...options.headers } });
         if (response.status === 401) { showAuth('请输入同步密码。'); throw Object.assign(new Error('请输入同步密码。'), { status: 401 }); }
         if (!response.ok) throw Object.assign(new Error('请求失败：HTTP ' + response.status), { status: response.status });
         return response;
@@ -24,7 +25,25 @@
         authBox.classList.remove('hidden');
         if (message) $('authMsg').textContent = message;
     }
-    function setNotice(text, isError) { notice.textContent = text || ''; notice.style.color = isError ? '#dc2626' : ''; }
+    function setNotice(text, isError) {
+        notice.textContent = text || '';
+        notice.style.color = isError ? '#dc2626' : '';
+        if (!viewer.classList.contains('hidden')) viewerNotice.textContent = isError ? text : '';
+    }
+    let storageRefresh = 0;
+    async function loadStorage(fresh) {
+        const refresh = ++storageRefresh;
+        try {
+            const s = await (await request('/api/rp-storage' + (fresh ? '?fresh=1' : ''))).json();
+            if (refresh !== storageRefresh) return;
+            storageStats.textContent = `R2 总占用 ${s.totalHuman} / 10 GB（${s.percent}% · 同步 ${s.breakdown.sync.human} / 图片 ${s.breakdown.images.human} / 视频 ${s.breakdown.videos.human}）`;
+            storageStats.classList.toggle('is-warn', s.warning === true);
+            storageStats.classList.remove('hidden');
+        } catch (e) {
+            if (refresh === storageRefresh) storageStats.classList.add('hidden');
+            if (e.status !== 401) console.warn('R2 空间读取失败：', e.message);
+        }
+    }
     // 数据：一次全量，characters 分组（Worker 返回形状与 v2 一致）；渲染
     // 每角色限量一页（手机 6 / 电脑 8），组尾"显示更多"按页展开。
     let data = null;
@@ -50,6 +69,8 @@
     }
     function render() {
         const groups = visibleGroups();
+        charJump.classList.toggle('hidden', groups.length < 2);
+        charJump.innerHTML = groups.length < 2 ? '' : groups.map(group => `<button type="button" class="char-pill" data-jump="${esc(group.name)}">${esc(group.name)} (${group.images.length})</button>`).join('');
         const total = groups.reduce((sum, group) => sum + group.images.length, 0);
         if (!total) { library.innerHTML = '<div class="empty">' + (data ? '没有图片' : '') + '</div>'; syncToolbar(); return; }
         const html = [];
@@ -62,7 +83,7 @@
                 return '<button class="photo' + selectedClass + '" data-key="' + esc(image.key) + '"><img loading="lazy" decoding="async" src="' + esc(thumbUrl(image.key)) + '" onerror="thumbFailed(this)" alt=""><span class="photo-check"></span><span class="photo-info">' + esc(image.sizeHuman) + '</span></button>';
             }).join('');
             const more = remaining > 0 ? '<button class="album-more" data-character="' + esc(group.name) + '" data-total="' + group.images.length + '">显示更多 ' + Math.min(albumPageSize(), remaining) + '</button>' : '';
-            html.push('<section class="album"><div class="album-head"><div class="album-head-main"><div class="album-title">' + esc(group.name) + '</div><div class="album-meta">' + shown.length + ' / ' + group.images.length + ' 张 · ' + esc(group.sizeHuman) + '</div></div></div><div class="gallery">' + tiles + '</div><div class="album-actions"><div class="album-primary-actions"><button class="album-clear" data-character="' + esc(group.name) + '">清空本组</button></div>' + more + '</div></section>');
+            html.push('<section class="album" data-character="' + esc(group.name) + '"><div class="album-head"><div class="album-head-main"><div class="album-title">' + esc(group.name) + '</div><div class="album-meta">' + shown.length + ' / ' + group.images.length + ' 张 · ' + esc(group.sizeHuman) + '</div></div></div><div class="gallery">' + tiles + '</div><div class="album-actions"><div class="album-primary-actions"><button class="album-clear" data-character="' + esc(group.name) + '">清空本组</button></div>' + more + '</div></section>');
         }
         library.innerHTML = html.join('');
         syncToolbar();
@@ -128,10 +149,11 @@
     library.addEventListener('load', event => {
         if (event.target && event.target.matches && event.target.matches('img[data-needs-thumb="1"]')) queueThumbBackfill(event.target);
     }, true);
-    async function load() {
+    async function load(refreshStorage = true) {
         if (loading) return;
         loading = true; syncToolbar();
         const scrollPosition = window.scrollY;
+        if (refreshStorage) loadStorage();
         try {
             stats.textContent = '正在读取...';
             data = await (await request('library', { method: 'GET' })).json();
@@ -154,16 +176,39 @@
         document.body.classList.toggle('delete-mode', deleteMode);
         syncToolbar();
     }
-    function preview(imageKey, sequence) {
-        if (!sequence) { sequence = []; for (const group of visibleGroups()) for (const image of group.images) sequence.push(image); }
+    function preview(imageKey, sequence = visibleGroups().flatMap(group => group.images.map(image => ({ key: image.key, characterName: group.name })))) {
         const index = sequence.findIndex(image => image.key === imageKey);
         if (index < 0) return;
         viewerList = sequence;
         viewerIndex = index;
-        viewerImage.src = originalUrl(imageKey);
-        viewerTitle.textContent = data.characters.find(group => group.images.some(image => image.key === imageKey))?.name || '';
+        const current = viewerList[viewerIndex];
+        viewerImage.src = originalUrl(current.key);
+        viewerTitle.textContent = current.characterName;
+        sendToH3.href = `/?h3Image=${encodeURIComponent(current.key)}&h3Char=${encodeURIComponent(current.characterName || '')}`;
+        viewerNotice.textContent = '';
         viewerCount.textContent = (index + 1) + ' / ' + sequence.length;
         viewer.classList.remove('hidden');
+    }
+    async function downloadOriginal() {
+        const current = viewerList[viewerIndex];
+        if (!current) return;
+        viewerNotice.textContent = '';
+        try {
+            const response = await fetch(originalUrl(current.key));
+            if (!response.ok) throw new Error('原图下载失败：HTTP ' + response.status);
+            const blob = await response.blob();
+            const mime = response.headers.get('content-type')?.split(';')[0];
+            const ext = mime === 'image/webp' ? 'webp' : mime === 'image/jpeg' ? 'jpg' : 'png';
+            const hash8 = current.key.split('/').at(-1).slice(0, 8);
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `${current.characterName}-${hash8}.${ext}`;
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+        } catch (err) { setNotice(err.message, true); }
     }
     function stepViewer(delta) {
         if (!viewerList.length) return;
@@ -226,10 +271,10 @@
             removeLocal(payload);
         } catch (e) {
             // 云端已部分删除时重拉真值校正；notice 在 load 之后设置避免被清掉。
-            if (attempted) await load();
+            if (attempted) await load(false);
             setNotice(e.message, true);
         }
-        finally { deleteBusy = false; syncToolbar(); }
+        finally { if (attempted) loadStorage(true); deleteBusy = false; syncToolbar(); }
     }
     $('login').addEventListener('click', async () => {
         const input = $('password'), old = localStorage.getItem(key);
@@ -250,6 +295,15 @@
     deleteModeButton.addEventListener('click', () => setDeleteMode(true));
     cancelDeleteButton.addEventListener('click', () => setDeleteMode(false));
     deleteSelectedButton.addEventListener('click', () => deletePayload({ keys: [...selected] }, '确定删除选中的 ' + selected.size + ' 张图片吗？删除后旧链接不会重新生图。'));
+    charJump.addEventListener('click', event => {
+        const pill = event.target.closest('.char-pill');
+        if (!pill) return;
+        const album = [...library.querySelectorAll('section.album')].find(section => section.dataset.character === pill.dataset.jump);
+        if (album) {
+            album.style.scrollMarginTop = document.querySelector('header').offsetHeight + 'px';
+            album.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+    });
     library.addEventListener('click', event => {
         const moreButton = event.target.closest('.album-more');
         if (moreButton) { increaseCharacterRenderLimit(moreButton.dataset.character, Number(moreButton.dataset.total)); render(); return; }
@@ -268,6 +322,7 @@
     $('refresh').addEventListener('click', () => load());
     filter.addEventListener('input', () => render());
     $('closeViewer').addEventListener('click', closeViewer);
+    $('downloadImage').addEventListener('click', downloadOriginal);
     $('prevImage').addEventListener('click', () => stepViewer(-1));
     $('nextImage').addEventListener('click', () => stepViewer(1));
     document.addEventListener('keydown', event => {

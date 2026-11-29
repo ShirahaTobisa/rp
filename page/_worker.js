@@ -4,6 +4,8 @@ const AUTHOR = 'https://sta1n156.github.io/RP-Hub/';
 const AUTHOR_HEADER_TIMEOUT = 8000, AUTHOR_BODY_IDLE_TIMEOUT = 30000;
 const ROOT = 'rp-sync/v2/manifest.json';
 const PACKS = 'rp-sync/v2/packs/';
+const HISTORY = 'rp-sync/v2/history.json';
+const MAX_HISTORY = 2;
 const FORMAT = 'rp-sync-manifest-v2';
 const IMAGE = 'rp-images/characters/';
 const TOMBS = 'rp-images/_deleted/';
@@ -27,7 +29,7 @@ const hash = async text => Array.from(new Uint8Array(await crypto.subtle.digest(
 const authorized = (request, env) => !env.RP_SYNC_PASSWORD || request.headers.get('x-rp-sync-password') === env.RP_SYNC_PASSWORD;
 const background = (ctx, promise) => ctx.waitUntil(Promise.resolve(promise).catch(() => {}));
 function state(env) {
-    if (!stateByEnv.has(env)) stateByEnv.set(env, { config: null, adapter: null, models: new Map(), h3Presets: new Map(), configSaved: null, adapterSaved: null });
+    if (!stateByEnv.has(env)) stateByEnv.set(env, { config: null, adapter: null, models: new Map(), h3Presets: new Map(), configSaved: null, adapterSaved: null, storage: null });
     return stateByEnv.get(env);
 }
 async function read(message, limit, text = false) {
@@ -137,6 +139,23 @@ async function current(bucket) {
     const object = await bucket.get(ROOT);
     return object ? { root: normalizeManifest(await readJson(object)), etag: object.etag } : { root: null, etag: null };
 }
+async function readHistory(bucket) {
+    const object = await bucket.get(HISTORY);
+    if (!object) return [];
+    const value = await readJson(object, MAX_HISTORY * 1024 ** 2 + 64);
+    if (!Array.isArray(value?.snapshots)) throw failure('同步历史清单格式无效。', 409);
+    return value.snapshots.map(normalizeManifest);
+}
+function summarizeHistory(list) {
+    return list.map(({ version, updatedAt, totalBytes, entryCount, checksum, packs }) => ({ version, updatedAt, totalBytes, entryCount, checksum, packCount: packs.length }));
+}
+function activePackKeys(root, historyList) {
+    const keys = new Set();
+    for (const manifest of root ? [root, ...historyList] : historyList) {
+        for (const p of manifest.packs) keys.add(PACKS + p.checksum + '.bin');
+    }
+    return keys;
+}
 async function list(bucket, prefix, cursor, limit = 1000) {
     const page = await bucket.list({ prefix, cursor: cursor || undefined, limit });
     if (page.truncated && (!page.cursor || page.cursor === cursor)) throw failure('存储列表无法继续，请重试。', 503);
@@ -145,18 +164,10 @@ async function list(bucket, prefix, cursor, limit = 1000) {
 async function remove(bucket, keys) {
     for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
 }
-async function commit(bucket, incoming) {
-    const root = normalizeManifest(incoming);
-    if (await hash(manifestSource(root)) !== root.checksum) throw failure('同步清单校验失败。', 409);
-    const previous = await current(bucket);
-    if (previous.root?.checksum === root.checksum) return json({ ok: true, committed: true, manifest: previous.root, reclaimed: 0 });
-    if (previous.root && root.version !== previous.root.version + 1 || !previous.root && root.version !== 1) throw failure('云端版本已变化，请重新上传。', 409, { currentVersion: previous.root?.version || 0 });
-    // 已提交且元数据相同的不可变包不必重新 list；只核实本次新增包。
-    const known = new Map((previous.root?.packs || []).map(p => [p.checksum, p]));
-    const changed = root.packs.filter(p => { const old = known.get(p.checksum); return !old || old.length !== p.length || old.entries !== p.entries; });
+async function missingPacks(bucket, packs) {
     const stored = new Map();
-    if (changed.length <= 6) {
-        await pool(changed, 6, async p => { const head = await bucket.head(PACKS + p.checksum + '.bin'); if (head) stored.set(p.checksum, head); });
+    if (packs.length <= 6) {
+        await pool(packs, 6, async p => { const head = await bucket.head(PACKS + p.checksum + '.bin'); if (head) stored.set(p.checksum, head); });
     } else {
         let cursor;
         do {
@@ -165,15 +176,52 @@ async function commit(bucket, incoming) {
             cursor = page.truncated ? page.cursor : null;
         } while (cursor);
     }
-    const missing = changed.filter(p => stored.get(p.checksum)?.size !== p.length).map(p => p.checksum);
-    if (missing.length) throw failure('云端缺少分片，请补传。', 409, { missing });
+    return packs.filter(p => stored.get(p.checksum)?.size !== p.length).map(p => p.checksum);
+}
+async function writeHistory(bucket, snapshots, env) {
+    await bucket.put(HISTORY, JSON.stringify({ snapshots }), { httpMetadata: { contentType: 'application/json' } });
+    state(env).storage = null;
+}
+async function replaceRoot(bucket, previous, root, prevHistory, nextHistory, env, saveHistory = true) {
     const written = await bucket.put(ROOT, JSON.stringify(root), { onlyIf: previous.etag ? { etagMatches: previous.etag } : { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } });
     if (!written) throw failure('云端版本已变化，请重新上传。', 409);
-    const active = new Set(root.packs.map(p => p.checksum));
-    const obsolete = (previous.root?.packs || []).filter(p => !active.has(p.checksum)).map(p => PACKS + p.checksum + '.bin');
+    if (saveHistory) await writeHistory(bucket, nextHistory, env);
+    const active = activePackKeys(root, nextHistory);
+    const obsolete = [...activePackKeys(previous.root, prevHistory)].filter(key => !active.has(key));
     let reclaimed = 0;
     try { await remove(bucket, obsolete); } catch { reclaimed = obsolete.length; }
-    return json({ ok: true, committed: true, manifest: root, reclaimed });
+    state(env).storage = null;
+    return reclaimed;
+}
+async function commit(bucket, incoming, env) {
+    const root = normalizeManifest(incoming);
+    if (await hash(manifestSource(root)) !== root.checksum) throw failure('同步清单校验失败。', 409);
+    const previous = await current(bucket);
+    if (previous.root?.checksum === root.checksum) return json({ ok: true, committed: true, manifest: previous.root, reclaimed: 0, history: summarizeHistory(await readHistory(bucket)) });
+    if (previous.root && root.version !== previous.root.version + 1 || !previous.root && root.version !== 1) throw failure('云端版本已变化，请重新上传。', 409, { currentVersion: previous.root?.version || 0 });
+    // 已提交且元数据相同的不可变包不必重新 list；只核实本次新增包。
+    const known = new Map((previous.root?.packs || []).map(p => [p.checksum, p]));
+    const changed = root.packs.filter(p => { const old = known.get(p.checksum); return !old || old.length !== p.length || old.entries !== p.entries; });
+    const missing = await missingPacks(bucket, changed);
+    if (missing.length) throw failure('云端缺少分片，请补传。', 409, { missing });
+    const prevHistory = previous.root ? await readHistory(bucket) : [];
+    const nextHistory = previous.root ? [previous.root, ...prevHistory.filter(h => h.checksum !== previous.root.checksum)].slice(0, MAX_HISTORY) : prevHistory;
+    const reclaimed = await replaceRoot(bucket, previous, root, prevHistory, nextHistory, env, Boolean(previous.root));
+    return json({ ok: true, committed: true, manifest: root, reclaimed, history: summarizeHistory(nextHistory) });
+}
+async function rollback(bucket, { version, checksum }, env) {
+    if (version !== undefined ? !Number.isSafeInteger(version) || version < 1 : typeof checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(checksum)) throw failure('历史版本或校验码无效。');
+    const previous = await current(bucket), prevHistory = await readHistory(bucket);
+    const target = prevHistory.find(h => version === undefined ? h.checksum === checksum.toLowerCase() : h.version === version);
+    if (!target) throw failure('未找到对应的历史版本。', 404);
+    const missing = await missingPacks(bucket, target.packs);
+    if (missing.length) throw failure('该历史版本缺少分片，无法回滚。', 409, { missing });
+    const restoredRoot = { ...target, version: (previous.root?.version || 0) + 1, updatedAt: Date.now() };
+    const nextHistory = prevHistory.filter(h => h.checksum !== target.checksum && h.checksum !== previous.root?.checksum);
+    if (previous.root && previous.root.checksum !== target.checksum) nextHistory.unshift(previous.root);
+    nextHistory.splice(MAX_HISTORY);
+    const reclaimed = await replaceRoot(bucket, previous, restoredRoot, prevHistory, nextHistory, env, true);
+    return json({ ok: true, rolledBack: true, manifest: restoredRoot, history: summarizeHistory(nextHistory), reclaimed });
 }
 async function sync(request, env, ctx, url) {
     if (url.pathname === '/api/rp-sync') {
@@ -182,15 +230,19 @@ async function sync(request, env, ctx, url) {
         if (body?.action === 'auth-status') return json({ ok: true, authRequired: Boolean(env.RP_SYNC_PASSWORD), authenticated: authorized(request, env) });
         if (!authorized(request, env)) throw failure('Sync password required.', 401);
         const bucket = env.RP_SYNC_R2;
-        if (body?.action === 'status') return json({ ok: true, manifest: (await current(bucket)).root });
-        if (body?.action === 'commit') return commit(bucket, body.manifest);
+        if (body?.action === 'status') {
+            const [{ root }, history] = await Promise.all([current(bucket), readHistory(bucket)]);
+            return json({ ok: true, manifest: root, history: summarizeHistory(history) });
+        }
+        if (body?.action === 'commit') return commit(bucket, body.manifest, env);
+        if (body?.action === 'rollback') return rollback(bucket, body, env);
         if (body?.action === 'sweep') {
-            const { root } = await current(bucket);
-            if (!root) return json({ ok: true, deleted: 0 });
-            const referenced = new Set(root.packs.map(p => PACKS + p.checksum + '.bin'));
+            const [{ root }, history] = await Promise.all([current(bucket), readHistory(bucket)]);
+            const referenced = activePackKeys(root, history);
             const page = await list(bucket, PACKS, body.cursor);
             const keys = page.objects.filter(p => !referenced.has(p.key) && new Date(p.uploaded).getTime() < Date.now() - 3600000).map(p => p.key);
             await remove(bucket, keys);
+            if (keys.length) state(env).storage = null;
             return json({ ok: true, deleted: keys.length, cursor: page.truncated ? page.cursor : null });
         }
         throw failure('Unsupported action.', 404);
@@ -215,7 +267,7 @@ async function sync(request, env, ctx, url) {
             void fixed.readable.cancel().catch(() => {});
             const old = await bucket.head(key);
             if (!old || old.size !== length || Number(old.customMetadata?.entries) !== entries) throw failure('分片元数据冲突。', 409);
-        } else await piping;
+        } else { state(env).storage = null; await piping; }
         return new Response(null, { status: 204 });
     }
     if (request.method !== 'GET') throw failure('Method not allowed.', 405);
@@ -228,6 +280,41 @@ async function sync(request, env, ctx, url) {
     const response = new Response(object.body, { headers: { 'content-type': 'application/gzip', 'content-length': String(object.size), 'cache-control': 'private, max-age=31536000, immutable' } });
     if (cache) { const copy = response.clone(); const headers = new Headers(copy.headers); headers.set('cache-control', 'public, max-age=31536000, immutable'); background(ctx, cache.put(cacheKey, new Response(copy.body, { headers }))); }
     return response;
+}
+async function scanStorage(bucket) {
+    const breakdown = {};
+    let totalBytes = 0, truncated = false;
+    for (const [name, prefix, counted] of [
+        ['sync', 'rp-sync/v2/', key => key.startsWith(PACKS)],
+        ['images', 'rp-images/', key => key.startsWith(IMAGE)],
+        ['videos', H3_JOBS, key => /^rp-h3\/jobs\/[1-9]\d*\/video\.mp4$/.test(key)]
+    ]) {
+        let bytes = 0, count = 0, cursor;
+        for (let i = 0; i < 8; i++) {
+            const page = await list(bucket, prefix, cursor, 1000);
+            for (const object of page.objects) {
+                bytes += object.size;
+                if (counted(object.key)) count++;
+            }
+            cursor = page.truncated ? page.cursor : null;
+            if (!cursor) break;
+        }
+        if (cursor) truncated = true;
+        breakdown[name] = { bytes, human: formatBytes(bytes), count };
+        totalBytes += bytes;
+    }
+    const quotaBytes = 10 * 1024 ** 3, percent = Math.round((totalBytes / quotaBytes) * 1000) / 10;
+    return { ok: true, quotaBytes, totalBytes, totalHuman: formatBytes(totalBytes), percent, warning: totalBytes >= 8 * 1024 ** 3, truncated, breakdown };
+}
+async function storage(request, env, url) {
+    if (request.method !== 'GET') throw failure('Method not allowed.', 405);
+    if (!authorized(request, env)) throw failure('Sync password required.', 401);
+    const s = state(env);
+    if (url.searchParams.get('fresh') !== '1' && s.storage?.until > Date.now()) return json(s.storage.value);
+    const pending = s.storage = { until: 0 };
+    const value = await scanStorage(env.RP_SYNC_R2);
+    if (s.storage === pending) s.storage = { value, until: Date.now() + 60000 };
+    return json(value);
 }
 const safeName = name => String(name || '').normalize('NFKC').trim().replace(/[\\/:*?"<>|#%&{}$!`'@+=\s]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 96) || '未命名角色';
 function imageParts(key) {
@@ -247,7 +334,8 @@ async function imageRead(request, bucket, key, thumb = false) {
     if (request.method !== 'HEAD' && !('body' in object)) { delete headers['content-length']; return new Response(null, { status: 304, headers }); }
     return new Response(request.method === 'HEAD' ? null : object.body, { headers });
 }
-async function thumb(request, bucket, key) {
+async function thumb(request, env, key) {
+    const bucket = env.RP_SYNC_R2;
     const parts = imageParts(key);
     if (request.method === 'GET' || request.method === 'HEAD') return imageRead(request, bucket, key, true);
     if (request.method !== 'PUT') throw failure('Method not allowed.', 405);
@@ -256,6 +344,7 @@ async function thumb(request, bucket, key) {
     const bytes = await read(request, 2 * 1024 ** 2);
     if (!bytes.length) throw failure('缩略图为空。');
     await bucket.put(parts.thumb, bytes, { httpMetadata: { contentType: 'image/webp' } });
+    state(env).storage = null;
     return json({ ok: true });
 }
 async function images(request, env, ctx, url) {
@@ -270,7 +359,7 @@ async function images(request, env, ctx, url) {
     if (url.pathname === '/image/api/thumb') {
         if (request.method === 'GET' || request.method === 'HEAD') return imageRead(request, bucket, url.searchParams.get('key'), true);
         if (!authorized(request, env)) throw failure('Sync password required.', 401);
-        return thumb(request, bucket, url.searchParams.get('key'));
+        return thumb(request, env, url.searchParams.get('key'));
     }
     if (url.pathname.startsWith('/image/api/')) {
         if (!authorized(request, env)) throw failure('Sync password required.', 401);
@@ -326,6 +415,7 @@ async function images(request, env, ctx, url) {
                 try { await bucket.delete([object.key, parts.thumb]); }
                 catch { pendingCleanup.push(object.key); }
             });
+            if (acceptedKeys.length) state(env).storage = null;
             return json({ ok: true, acceptedKeys, remainingKeys, pendingCleanup, failedCount: remainingKeys.length, deletedCount: acceptedKeys.length, continuation });
         }
         throw failure('Not found.', 404);
@@ -374,6 +464,7 @@ async function images(request, env, ctx, url) {
     }
     if (!bytes.length) throw failure('生图服务返回空图片。', 502);
     await bucket.put(key, bytes, { httpMetadata: { contentType: type } });
+    state(env).storage = null;
     return new Response(bytes, { headers: { 'content-type': type, 'content-length': String(bytes.length), 'x-rp-image-key': identity, 'cache-control': 'private, max-age=3600' } });
 }
 async function models(request, env, ctx) {
@@ -758,7 +849,6 @@ function normalizeH3Presets(rawList) {
         const name = typeof raw.name === "string" ? raw.name.trim() : "";
         const family = normalizeFamily(raw.family);
         if (!name || !family) continue;
-        if (family === "upscale" || family === "motion") continue;
         const preferred = Object.hasOwn(PREFERRED_PRESET_META, name) ? PREFERRED_PRESET_META[name] : undefined;
         const fallback = H3_DEFAULT_PRESETS.find((item)=>item.name === name);
         const durations = Array.isArray(raw.durations) ? raw.durations.filter((d)=>typeof d === "number" && Number.isFinite(d)) : fallback?.durations ?? [];
@@ -766,7 +856,7 @@ function normalizeH3Presets(rawList) {
             name,
             label: preferred?.label || (typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : name),
             family,
-            inputKind: raw.input_kind === "video" ? "video" : "text",
+            inputKind: raw.input_kind === "video" || family === "upscale" ? "video" : "text",
             maxImages: typeof raw.max_images === "number" ? raw.max_images : fallback?.maxImages ?? 0,
             maxRefVideos: typeof raw.max_ref_videos === "number" ? raw.max_ref_videos : fallback?.maxRefVideos ?? 0,
             maxRefAudios: typeof raw.max_ref_audios === "number" ? raw.max_ref_audios : fallback?.maxRefAudios ?? 0,
@@ -782,7 +872,12 @@ function normalizeH3Presets(rawList) {
     const seenSlots = new Set();
     const preferredList = [];
     const otherList = [];
+    const extraList = [];
     for (const item of items){
+        if (item.family === "motion" || item.family === "upscale") {
+            if (item.available) extraList.push(item);
+            continue;
+        }
         const meta = Object.hasOwn(PREFERRED_PRESET_META, item.name) ? PREFERRED_PRESET_META[item.name] : undefined;
         if (meta) {
             const current = preferredList.find((entry)=>entry.order === meta.order);
@@ -802,7 +897,9 @@ function normalizeH3Presets(rawList) {
     preferredList.sort((a, b)=>a.order - b.order);
     return [
         ...preferredList.map((entry)=>entry.item),
-        ...otherList
+        ...otherList.filter(item => item.inputKind !== "video"),
+        ...otherList.filter(item => item.inputKind === "video"),
+        ...extraList
     ];
 }
 async function fetchH3Presets(baseUrl, cardCode, env, bypassCache = false, strict = false) {
@@ -1380,7 +1477,8 @@ async function readH3Context(bucket, id) {
     try { return await readJson(obj, 4096); } catch { return null; }
 }
 
-async function persistH3Job(bucket, baseUrl, cardCode, job, extraCharacter = '') {
+async function persistH3Job(env, baseUrl, cardCode, job, extraCharacter = '') {
+    const bucket = env.RP_SYNC_R2;
     const { id } = job;
     const keys = h3Keys(id);
     if (await isH3Deleted(bucket, id)) throw h3Deleted();
@@ -1390,6 +1488,7 @@ async function persistH3Job(bucket, baseUrl, cardCode, job, extraCharacter = '')
         if (!(await bucket.head(keys.video))?.size) {
             const video = await fetchH3Media(baseUrl, cardCode, id, 'video', true);
             await putH3Media(bucket, keys.video, video, 'video', H3_VIDEO_LIMIT);
+            state(env).storage = null;
         }
 
         let hasPoster = false;
@@ -1399,6 +1498,7 @@ async function persistH3Job(bucket, baseUrl, cardCode, job, extraCharacter = '')
                 try {
                     const poster = await fetchH3Media(baseUrl, cardCode, id, 'poster');
                     await putH3Media(bucket, keys.poster, poster, 'poster', H3_POSTER_LIMIT);
+                    state(env).storage = null;
                     hasPoster = true;
                 } catch (error) {
                     // H3 有时在任务仍可下载时清掉预览图。
@@ -1419,6 +1519,7 @@ async function persistH3Job(bucket, baseUrl, cardCode, job, extraCharacter = '')
             seconds: job.seconds,
             hasPoster,
             videoKey: keys.video,
+            videoBytes: (await bucket.head(keys.video))?.size ?? null,
             posterKey: hasPoster ? keys.poster : null,
             createdAt: job.created_at.slice(0, 128) || new Date().toISOString(),
             persistedAt: new Date().toISOString()
@@ -1427,70 +1528,83 @@ async function persistH3Job(bucket, baseUrl, cardCode, job, extraCharacter = '')
             httpMetadata: { contentType: 'application/json; charset=utf-8' },
             onlyIf: { etagDoesNotMatch: '*' }
         });
+        if (written) state(env).storage = null;
         return written ? meta : (await readH3Meta(bucket, id)) ?? meta;
     } finally {
         // 其他 isolate 也可能在删除之后才写完。保留墓碑并回收迟到的写入。
         if (await isH3Deleted(bucket, id)) {
             await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
+            state(env).storage = null;
             throw h3Deleted();
         }
     }
 }
 
-async function deleteH3JobFromR2(bucket, id) {
+async function deleteH3JobFromR2(env, id) {
+    const bucket = env.RP_SYNC_R2;
     const keys = h3Keys(id);
     await bucket.put(keys.deleted, '1');
-    await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
+    try { await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]); }
+    finally { state(env).storage = null; }
+}
+
+async function deleteH3JobEverywhere(env, base, card, id) {
+    const bucket = env.RP_SYNC_R2;
+    if (bucket) await deleteH3JobFromR2(env, id);
+    if (card || !bucket) {
+        try {
+            await deleteH3Job(base, requireH3Card(card), id);
+        } catch (error) {
+            if (!(bucket && error instanceof H3ApiError && error.code === 'h3_auth_failed')) throw error;
+        }
+    }
 }
 
 async function listH3Library(bucket, options = {}) {
     const limit = Math.min(30, Math.max(1, Number.isSafeInteger(options.limit) ? options.limit : 20));
     const afterCursor = Number.isSafeInteger(options.cursor) && options.cursor > 0 ? options.cursor : null;
     const characterFilter = cleanH3Character(options.character || '');
+    const q = String(options.q || '').trim().toLowerCase();
     const metaIds = new Set();
     const deletedIds = new Set();
+    const videoSizes = new Map();
     let listCursor;
     for (let page = 0; page < 10; page++) {
         const listed = await list(bucket, H3_JOBS, listCursor, 1000);
         for (const object of listed.objects) {
-            const match = /^rp-h3\/jobs\/([1-9]\d*)\/(meta\.json|deleted)$/.exec(object.key);
+            const match = /^rp-h3\/jobs\/([1-9]\d*)\/(meta\.json|deleted|video\.mp4)$/.exec(object.key);
             if (!match) continue;
             const id = Number(match[1]);
             if (!Number.isSafeInteger(id)) continue;
             if (match[2] === 'deleted') deletedIds.add(id);
+            else if (match[2] === 'video.mp4') videoSizes.set(id, object.size);
             else if (object.size) metaIds.add(id);
         }
         if (!listed.truncated || !listed.cursor) break;
         listCursor = listed.cursor;
     }
     const allIds = [...metaIds].filter(id => !deletedIds.has(id)).sort((a, b) => b - a);
+    const totalVideoBytes = allIds.reduce((sum, id) => sum + (videoSizes.get(id) || 0), 0);
     const eligible = afterCursor ? allIds.filter(id => id < afterCursor) : allIds;
-    if (!characterFilter) {
+    let items, lastScannedId;
+    if (!characterFilter && !q) {
         const pageIds = eligible.slice(0, limit);
-        const items = (await pool(pageIds, 6, id => readH3Meta(bucket, id))).filter(Boolean);
-        const hasMore = eligible.length > limit;
-        return {
-            items,
-            totalCount: allIds.length,
-            hasMore,
-            nextCursor: hasMore && pageIds.length ? pageIds.at(-1) : null
-        };
-    }
-    // 角色筛选受免费版子请求上限约束，单次最多读取 35 条元数据并按扫描位返回游标。
-    const items = [];
-    let scanned = 0;
-    let lastScannedId = null;
-    const maxReads = 35;
-    for (let offset = 0; offset < eligible.length && items.length < limit && scanned < maxReads;) {
-        const batchSize = Math.min(6, limit - items.length + 2, maxReads - scanned, eligible.length - offset);
-        const batch = eligible.slice(offset, offset + batchSize);
-        offset += batch.length;
-        scanned += batch.length;
-        const metas = await pool(batch, 6, id => readH3Meta(bucket, id));
-        for (let i = 0; i < batch.length; i++) {
-            lastScannedId = batch[i];
-            const meta = metas[i];
-            if (meta && cleanH3Character(meta.characterName || '') === characterFilter) {
+        items = (await pool(pageIds, 6, id => readH3Meta(bucket, id))).filter(Boolean);
+        lastScannedId = pageIds.at(-1);
+    } else {
+        // 筛选时单次最多读取 35 条元数据，并按扫描位返回游标。
+        const maxReads = 35;
+        items = [];
+        for (let offset = 0; offset < eligible.length && items.length < limit && offset < maxReads;) {
+            const batchSize = Math.min(6, limit - items.length + 2, maxReads - offset);
+            const batch = eligible.slice(offset, offset + batchSize);
+            offset += batch.length;
+            const metas = await pool(batch, 6, id => readH3Meta(bucket, id));
+            for (let i = 0; i < batch.length; i++) {
+                lastScannedId = batch[i];
+                const meta = metas[i];
+                if (!meta || characterFilter && cleanH3Character(meta.characterName) !== characterFilter) continue;
+                if (q && ![meta.prompt, meta.characterName].some(value => String(value || '').toLowerCase().includes(q))) continue;
                 items.push(meta);
                 if (items.length >= limit) break;
             }
@@ -1498,8 +1612,10 @@ async function listH3Library(bucket, options = {}) {
     }
     const hasMore = Boolean(lastScannedId && eligible.some(id => id < lastScannedId));
     return {
-        items,
+        items: items.map(meta => ({ ...meta, videoBytes: videoSizes.get(meta.h3JobId) ?? meta.videoBytes ?? null })),
         totalCount: allIds.length,
+        totalVideoBytes,
+        characters: [...new Set(items.map(meta => cleanH3Character(meta.characterName)).filter(Boolean))].sort(),
         hasMore,
         nextCursor: hasMore ? lastScannedId : null
     };
@@ -1761,7 +1877,8 @@ function h3JobDetails(job, meta) {
     };
 }
 
-async function h3ReadJob(bucket, ctx, base, card, id) {
+async function h3ReadJob(env, ctx, base, card, id) {
+    const bucket = env.RP_SYNC_R2;
     if (bucket && await isH3Deleted(bucket, id)) throw h3Deleted();
     const meta = bucket ? await readH3Meta(bucket, id) : null;
     let job;
@@ -1775,7 +1892,7 @@ async function h3ReadJob(bucket, ctx, base, card, id) {
         throw error;
     }
     if (bucket && !meta && job.status === 'done' && job.has_video) {
-        background(ctx, persistH3Job(bucket, base, card, job));
+        background(ctx, persistH3Job(env, base, card, job));
     }
     return h3JobDetails(job, meta);
 }
@@ -1964,14 +2081,15 @@ async function h3(request, env, ctx, url) {
             }, 200, cookies);
         }
         if (method === 'GET' && path === '/__h3/api/library') {
-            if (!bucket) return reply({ r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0 });
+            if (!bucket) return reply({ r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0, totalVideoBytes: 0, characters: [] });
             const rawLimit = Number(url.searchParams.get('limit') || 20);
             const rawCursor = Number(url.searchParams.get('cursor') || 0);
             const character = url.searchParams.get('character') || '';
             const page = await listH3Library(bucket, {
                 limit: Number.isSafeInteger(rawLimit) && rawLimit > 0 ? rawLimit : 20,
                 cursor: Number.isSafeInteger(rawCursor) && rawCursor > 0 ? rawCursor : null,
-                character
+                character,
+                q: url.searchParams.get('q') || ''
             });
             return reply({ r2Enabled: true, ...page });
         }
@@ -1998,16 +2116,35 @@ async function h3(request, env, ctx, url) {
             if (bucket && characterName) {
                 background(ctx, bucket.put(h3Keys(created.job.id).ctx, JSON.stringify({ characterName }), {
                     httpMetadata: { contentType: 'application/json; charset=utf-8' }
-                }));
+                }).then(() => { state(env).storage = null; }));
             }
             return reply({ ...created, characterName });
+        }
+
+        if (method === 'POST' && path === '/__h3/api/jobs/batch-delete') {
+            const body = await readH3Json(request);
+            if (!Array.isArray(body.ids) || !body.ids.length || !body.ids.every(id => Number.isSafeInteger(id) && id > 0)) {
+                return errorReply(400, 'invalid_ids', '请选择有效的任务');
+            }
+            if (body.ids.length > 12) return errorReply(400, 'invalid_ids', '每次最多删除 12 条任务');
+            const ids = [...new Set(body.ids)];
+            const results = await pool(ids, 4, async id => {
+                try {
+                    await deleteH3JobEverywhere(env, base, runtimeCard, id);
+                    return { id };
+                } catch (error) {
+                    return { id, error: error instanceof H3ApiError ? error.message : '删除失败，请稍后重试' };
+                }
+            });
+            state(env).storage = null;
+            return reply({ ok: true, deleted: results.filter(item => !item.error).map(item => item.id), failed: results.filter(item => item.error) });
         }
 
         const jobPath = /^\/__h3\/api\/jobs\/([1-9]\d*)(?:\/(cancel|persist))?$/.exec(path);
         if (jobPath && Number.isSafeInteger(Number(jobPath[1]))) {
             const id = Number(jobPath[1]);
             const action = jobPath[2];
-            if (method === 'GET' && !action) return reply(await h3ReadJob(bucket, ctx, base, runtimeCard, id));
+            if (method === 'GET' && !action) return reply(await h3ReadJob(env, ctx, base, runtimeCard, id));
             if (method === 'POST' && action === 'cancel') {
                 if (bucket && await isH3Deleted(bucket, id)) throw h3Deleted();
                 return reply({ job: await cancelH3Job(base, requireH3Card(runtimeCard), id) });
@@ -2020,17 +2157,10 @@ async function h3(request, env, ctx, url) {
                 const job = await getH3Job(base, requireH3Card(runtimeCard), id);
                 if (job.status !== 'done' || !job.has_video) return errorReply(400, 'job_not_ready', '任务尚未生成可保存的成片');
                 const body = await readH3Json(request).catch(() => ({}));
-                return reply(h3JobDetails(job, await persistH3Job(bucket, base, runtimeCard, job, cleanH3Character(body?.characterName || ''))));
+                return reply(h3JobDetails(job, await persistH3Job(env, base, runtimeCard, job, cleanH3Character(body?.characterName || ''))));
             }
             if (method === 'DELETE' && !action) {
-                if (bucket) await deleteH3JobFromR2(bucket, id);
-                if (runtimeCard || !bucket) {
-                    try {
-                        await deleteH3Job(base, requireH3Card(runtimeCard), id);
-                    } catch (error) {
-                        if (!(bucket && error instanceof H3ApiError && error.code === 'h3_auth_failed')) throw error;
-                    }
-                }
+                await deleteH3JobEverywhere(env, base, runtimeCard, id);
                 return reply({ deleted: true });
             }
         }
@@ -2057,6 +2187,7 @@ export default {
             if (url.pathname === '/__h3' || url.pathname.startsWith('/__h3/')) return await h3(request, env, ctx, url);
             if (url.pathname === '/__rphub/adapter.json') { const a = await adapter(env, ctx); return json(a ? { ok: true, origin: a.origin, sha256: a.sha256, bytes: a.bytes } : { ok: false }, a ? 200 : 503); }
             if (url.pathname.startsWith('/api/rp-sync')) return await sync(request, env, ctx, url);
+            if (url.pathname === '/api/rp-storage') return await storage(request, env, url);
             if (url.pathname === '/api/rp-image-models') return await models(request, env, ctx);
             if (url.pathname === '/api/rp-image' || url.pathname.startsWith('/image/api/')) return await images(request, env, ctx, url);
             if (url.pathname === '/sync-restore') return new Response('<!doctype html><html lang="zh-CN" data-rp-sync-restore><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>恢复数据</title><script src="/core.js"></script><script src="/client.js"></script><script defer src="/sync.js"></script></head><body></body></html>', { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });

@@ -85,6 +85,8 @@ const settleAddon = () => new Promise((resolve) => setImmediate(resolve));
 
 async function openAddon(t, {
   html = "",
+  url = origin,
+  initialTab = "compose",
   settings = chatSettings,
   fetchChat,
   setup,
@@ -93,7 +95,7 @@ async function openAddon(t, {
   cardConfigured = true,
   externalMock = null
 } = {}) {
-  const dom = new JSDOM(html, { url: origin, runScripts: "outside-only" });
+  const dom = new JSDOM(html, { url, runScripts: "outside-only" });
   const { window } = dom;
   t.after(() => window.close());
   const calls = [];
@@ -169,7 +171,7 @@ async function openAddon(t, {
   const host = window.document.getElementById("rph-h3-addon-root");
   const ui = host.shadowRoot;
   const $ = (selector) => ui.querySelector(selector);
-  window.RPH_H3_OPEN("compose");
+  if (initialTab) window.RPH_H3_OPEN(initialTab);
   await settleAddon();
   return {
     $, ui, host, window, calls, storageReads,
@@ -401,7 +403,13 @@ test("Worker enforces RP_SYNC_PASSWORD, verifies custom baseUrl+cardCode live, b
     if (init.headers.Authorization !== "Bearer good-user-card") {
       return new Response("unauthorized", { status: 401 });
     }
-    return Response.json({ presets: [{ name: "standard_portrait", family: "recipe", available: true, durations: [15] }] });
+    return Response.json({ presets: [
+      { name: "scale", family: "upscale" },
+      { name: "motion", family: "motion", input_kind: "video" },
+      { name: "unavailable_scale", family: "upscale", available: false },
+      { name: "custom", family: "direct" },
+      { name: "standard_portrait", family: "recipe", available: true, durations: [15] }
+    ] });
   });
 
   // SSRF baseUrl rejected.
@@ -432,7 +440,8 @@ test("Worker enforces RP_SYNC_PASSWORD, verifies custom baseUrl+cardCode live, b
   const cfgBody = await goodCfg.json();
   assert.equal(cfgBody.baseUrl, "https://mirror.h3.example");
   assert.equal(cfgBody.cardSource, "local");
-  assert.ok(cfgBody.presets.length > 0);
+  assert.deepEqual(cfgBody.presets.map((item) => item.name), ["standard_portrait", "custom", "scale", "motion"]);
+  assert.equal(cfgBody.presets.find((item) => item.family === "upscale").inputKind, "video");
   assert.ok(!JSON.stringify(cfgBody).includes("good-user-card"));
 
   // Preset 60s cache absorbs repeat GET /presets.
@@ -460,6 +469,102 @@ test("Worker enforces RP_SYNC_PASSWORD, verifies custom baseUrl+cardCode live, b
   const clearCookies = cleared.headers.getSetCookie ? cleared.headers.getSetCookie() : [cleared.headers.get("Set-Cookie")];
   assert.ok(clearCookies.some((c) => c.startsWith("__h3_card=;") && c.includes("Max-Age=0")));
   assert.ok(clearCookies.some((c) => c.startsWith("__h3_base=;") && c.includes("Max-Age=0")));
+});
+
+test("library totals exclude tombstones and search uses bounded metadata reads without extra R2 calls", async (t) => {
+  const bucket = makeBucket();
+  for (let jobId = 1; jobId <= 40; jobId++) {
+    await seedBucket(bucket, jobId, jobId === 1 ? "Lin Wan" : "沈知夏");
+  }
+  const legacy = await seedBucket(bucket, 2, "林晚");
+  await bucket.put(r2MetaKey(2), JSON.stringify({ ...legacy, prompt: "Neon rain", videoBytes: 22 }));
+  await bucket.delete([r2VideoKey(2)]);
+  await bucket.put("rp-h3/jobs/40/deleted", "1");
+  await bucket.put(r2VideoKey(41), bytes);
+  const heads = t.mock.method(bucket, "head");
+  const gets = t.mock.method(bucket, "get");
+  const lists = t.mock.method(bucket, "list");
+  const get = async (query = "", options = { ...env, RP_SYNC_R2: bucket }) => {
+    const response = await worker.fetch(req(api + "/library" + query, withAuth()), options, makeContext());
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  const page = await get("?limit=2");
+  assert.equal(page.totalCount, 39);
+  assert.equal(page.totalVideoBytes, 38 * bytes.length);
+  assert.deepEqual(page.characters, ["沈知夏"]);
+  assert.deepEqual(page.items.map((item) => [item.h3JobId, item.videoBytes]), [[39, bytes.length], [38, bytes.length]]);
+
+  gets.mock.resetCalls();
+  const first = await get("?q=%20NEON%20");
+  assert.deepEqual(first.items, []);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.nextCursor, 5);
+  assert.equal(gets.mock.callCount(), 35);
+  const second = await get("?q=neon&cursor=" + first.nextCursor);
+  assert.deepEqual(second.items.map((item) => [item.h3JobId, item.videoBytes]), [[2, 22]]);
+  assert.equal(second.totalVideoBytes, page.totalVideoBytes);
+  assert.deepEqual(second.characters, ["林晚"]);
+  assert.deepEqual((await get("?q=LIN%20WAN")).items.map((item) => item.h3JobId), []);
+  const combined = await get("?character=Lin%20Wan&q=LIN%20WAN&cursor=5");
+  assert.deepEqual(combined.items.map((item) => item.h3JobId), [1]);
+  assert.deepEqual(combined.characters, ["Lin Wan"]);
+  assert.deepEqual((await get("?cursor=3")).characters, ["Lin Wan", "林晚"]);
+  assert.equal(heads.mock.callCount(), 0);
+  assert.equal(lists.mock.callCount(), 6);
+  assert.deepEqual(await get("", env), {
+    r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0, totalVideoBytes: 0, characters: []
+  });
+});
+
+test("batch deletion checks authorization and ID limits, dedupes, and removes R2 and upstream jobs", async (t) => {
+  const bucket = makeBucket();
+  const ids = Array.from({ length: 12 }, (_, index) => index + 1);
+  for (const jobId of ids) {
+    await seedBucket(bucket, jobId);
+    await bucket.put(r2PosterKey(jobId), bytes);
+    await bucket.put("rp-h3/jobs/" + jobId + "/ctx.json", "{}");
+  }
+  const testEnv = { ...env, RP_SYNC_R2: bucket };
+  const ctx = makeContext();
+  const keys = (jobId) => [r2VideoKey(jobId), r2PosterKey(jobId), r2MetaKey(jobId), "rp-h3/jobs/" + jobId + "/ctx.json"];
+  const upstreamDeletes = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.method, "DELETE");
+    assert.equal(init.headers.Authorization, "Bearer " + env.H3_CARD_CODE);
+    const jobId = Number(new URL(url).pathname.split("/").at(-1));
+    upstreamDeletes.push(jobId);
+    return new Response(null, { status: jobId === 5 ? 401 : jobId === 6 ? 500 : 204 });
+  });
+  const body = (selected) => jsonBody({ ids: selected });
+  const run = (init) => worker.fetch(req(api + "/jobs/batch-delete", init), testEnv, ctx);
+  const storage = async () => (await (await worker.fetch(req("/api/rp-storage", withAuth({}, env.RP_SYNC_PASSWORD)), testEnv, ctx)).json()).breakdown.videos.count;
+  assert.equal(await storage(), 12);
+  assert.equal((await run(body(ids))).status, 401);
+  assert.equal((await run(withAuth({ ...body(ids), headers: { Origin: "https://other.example" } }))).status, 403);
+  for (const invalid of [null, [], [0], ["1"], [1.5], [Number.MAX_SAFE_INTEGER + 1], [...ids, 13], [...ids, 1]]) {
+    assert.equal((await run(withAuth(body(invalid)))).status, 400);
+  }
+  assert.deepEqual(upstreamDeletes, []);
+  assert.ok(await bucket.head(r2VideoKey(1)));
+
+  const response = await run(withAuth(body(ids)));
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.deleted, ids.filter((jobId) => jobId !== 6));
+  assert.deepEqual(result.failed.map((item) => item.id), [6]);
+  assert.match(result.failed[0].error, /500/);
+  assert.deepEqual(upstreamDeletes.sort((a, b) => a - b), ids);
+  for (const jobId of ids) {
+    assert.ok(await bucket.head("rp-h3/jobs/" + jobId + "/deleted"));
+    for (const key of keys(jobId)) assert.equal(await bucket.head(key), null);
+  }
+  assert.equal(await storage(), 0);
+
+  assert.deepEqual(await (await run(withAuth(body([13, 13])))).json(), { ok: true, deleted: [13], failed: [] });
+  assert.deepEqual(upstreamDeletes.filter((jobId) => jobId === 13), [13]);
 });
 
 test("R2 serves GET, Safari probe, HEAD, If-Range, unsatisfiable and download responses", async () => {
@@ -540,6 +645,7 @@ test("H3 job routes create with characterName, poll with waitUntil, cancel, fall
   const saved = await (await run(api + "/jobs/42")).json();
   assert.equal(saved.storage, "r2");
   assert.equal(saved.characterName, "林晚");
+  assert.equal((await new Response((await bucket.get(r2MetaKey(id))).body).json()).videoBytes, PART_BYTES + bytes.length);
   assert.deepEqual(await (await run(api + "/jobs/42", { method: "DELETE" })).json(), { deleted: true });
   assert.equal((await run(api + "/jobs/42")).status, 404);
   assert.deepEqual((await (await run(api + "/library")).json()).items, []);
@@ -919,4 +1025,325 @@ test("Frontend refuses saving a custom baseUrl without cardCode when currently u
   await settleAddon();
   assert.equal(calls.filter((c) => c.path === api + "/config").length, beforeConfigCalls);
   assert.match($("#notice").textContent, /自定义 H3 接口地址/);
+});
+
+test("gallery handoff opens the composer and picker uses the protected character library", async (t) => {
+  const firstKey = "rp-images/characters/林晚/" + "a".repeat(64);
+  const secondKey = "rp-images/characters/沈知夏/" + "b".repeat(64);
+  const imageUrl = (key) => origin + "/image/api/image?key=" + encodeURIComponent(key);
+  const query = new URLSearchParams({ h3Image: firstKey, h3Char: "林晚", keep: "1" });
+  const requests = [];
+  let groups = [{ name: "林晚", images: [{ key: firstKey }] }, { name: "沈知夏", images: [{ key: secondKey }] }];
+  const { $, ui, window, calls } = await openAddon(t, {
+    url: origin + "/?" + query + "#scene",
+    initialTab: null,
+    externalMock: { h3Context: { character: () => ({ name: "另一个角色" }) } },
+    setup(win) {
+      win.localStorage.setItem("rp_hub_sync_password_v1", "site-gallery-secret");
+      win.localStorage.setItem("rph-h3-presets-cache-v2", JSON.stringify({ presets: [{ ...portrait, maxImages: 0 }] }));
+      const fetch = win.fetch;
+      win.fetch = async (url, init) => {
+        const path = new URL(url, origin).pathname;
+        if (path === "/image/api/library") {
+          requests.push(new Headers(init.headers).get("x-rp-sync-password"));
+          return groups ? Response.json({ characters: groups }) : new Response(null, { status: 404 });
+        }
+        if (path === "/image/api/image") return new Response(bytes, { headers: { "Content-Type": "image/png" } });
+        return fetch(url, init);
+      };
+    }
+  });
+  assert.equal($("dialog").open, true);
+  assert.equal($("#compose").hidden, false);
+  assert.equal($("#prompt").value, "@图片1 ");
+  assert.equal($("#refs img").src, imageUrl(firstKey));
+  assert.equal(window.location.href, origin + "/?keep=1#scene");
+
+  $("#pick-gallery").click();
+  await settleAddon();
+  assert.deepEqual(requests, ["site-gallery-secret"]);
+  assert.equal($("#gallery-picker").hidden, false);
+  assert.deepEqual([...ui.querySelectorAll("#gallery-grid img")].map((img) => img.alt), ["林晚"]);
+  $("#gallery-all").click();
+  const thumbs = ui.querySelectorAll("#gallery-grid img");
+  assert.equal(thumbs.length, 2);
+  assert.equal(new URL(thumbs[1].src).pathname, "/image/api/thumb");
+  thumbs[1].dispatchEvent(new window.Event("error"));
+  assert.equal(thumbs[1].src, imageUrl(secondKey));
+  thumbs[1].closest("button").click();
+  assert.equal($("#gallery-picker").hidden, true);
+  assert.deepEqual([...ui.querySelectorAll("#refs img")].map((img) => img.src), [imageUrl(firstKey), imageUrl(secondKey)]);
+  assert.equal($("#refs .ref:last-child .ref-role").textContent, "图片2 · 构图插图");
+
+  groups = groups.slice(1);
+  $("#pick-gallery").click();
+  await settleAddon();
+  assert.equal($("#gallery-all").classList.contains("active"), true);
+  assert.equal($("#gallery-grid img").alt, "沈知夏");
+  $("#gallery-close").click();
+  groups = null;
+  $("#pick-gallery").click();
+  await settleAddon();
+  assert.equal($("#gallery-status").textContent, "当前站点未启用 R2 图库");
+  $("#gallery-close").click();
+
+  $("#prompt").value += "雨中相见。";
+  $("#job-form").requestSubmit();
+  await settleAddon();
+  const job = JSON.parse(calls.find((call) => call.path === api + "/jobs").init.body);
+  assert.equal(job.characterName, "林晚");
+  assert.equal(job.images.length, 2);
+});
+
+test("completed cards support tail and current frame capture and conditionally offer a working upscale action", async (t) => {
+  const archived = { h3JobId: id, prompt: "雨中相见", preset: portrait.name, characterName: "林晚" };
+  const up = { name: "up_2x", label: "超分", family: "upscale", inputKind: "video", available: true };
+  let presets = [portrait];
+  const uploads = [];
+  const jobs = [];
+  const frames = [];
+  const { $, ui, window } = await openAddon(t, {
+    initialTab: "library",
+    setup(win) {
+      const fetch = win.fetch;
+      win.fetch = async (url, init) => {
+        const path = new URL(url, origin).pathname;
+        if (path === api + "/presets") return Response.json({ presets });
+        if (path === api + "/library") return Response.json({ items: [archived] });
+        if (path === mediaPath) {
+          const response = new Response(bytes, { headers: { "Content-Type": "video/mp4" } });
+          response.blob = async () => new win.Blob([bytes], { type: "video/mp4" });
+          return response;
+        }
+        if (path === api + "/uploads") {
+          uploads.push(init.body);
+          return Response.json({ ref: "video-ref" });
+        }
+        if (path === api + "/jobs") {
+          jobs.push(JSON.parse(init.body));
+          return Response.json({ job: { id: 43, status: "pending" } });
+        }
+        return fetch(url, init);
+      };
+      win.HTMLMediaElement.prototype.pause = () => {};
+      win.HTMLCanvasElement.prototype.getContext = function (kind) {
+        assert.equal(kind, "2d");
+        return { drawImage: (video) => frames.push([video.currentTime, this.width, this.height]) };
+      };
+      win.HTMLCanvasElement.prototype.toBlob = (callback, type, quality) => {
+        assert.equal(type, "image/jpeg");
+        assert.equal(quality, 0.92);
+        callback(new win.Blob([bytes], { type }));
+      };
+      win.URL.createObjectURL = (file) => {
+        assert.equal(file.name, "frame-42.jpg");
+        return "blob:" + origin + "/frame";
+      };
+      win.URL.revokeObjectURL = () => {};
+    }
+  });
+  const action = (name) => [...ui.querySelectorAll('[data-job-id="42"] button')].find((button) => button.textContent === name);
+  assert.equal(action("超分"), undefined);
+  const video = $("#jobs video");
+  let readyState = 1;
+  let currentTime = 0;
+  Object.defineProperties(video, {
+    videoWidth: { value: 720 }, videoHeight: { value: 1280 }, duration: { value: 10 },
+    readyState: { get: () => readyState },
+    currentTime: { get: () => currentTime, set: (value) => { currentTime = value; } }
+  });
+  action("截帧续拍").click();
+  assert.equal(video.getAttribute("src"), mediaPath + "?kind=video");
+  assert.equal(currentTime, 0);
+  readyState = 2;
+  video.dispatchEvent(new window.Event("loadeddata"));
+  await settleAddon();
+  assert.equal(currentTime, 9.85);
+  assert.deepEqual(frames, []);
+  video.dispatchEvent(new window.Event("seeked"));
+  await settleAddon();
+  assert.equal($("#prompt").value, "@图片1 承接上一幕画面，");
+  assert.equal($("#refs img").src, "blob:" + origin + "/frame");
+  assert.match($("#notice").textContent, /已截取视频画面作为 @图片1/);
+
+  presets = [portrait, up];
+  $("#library-tab").click();
+  await settleAddon();
+  currentTime = 3.2;
+  action("截帧续拍").click();
+  await settleAddon();
+  assert.deepEqual(frames, [[9.85, 720, 1280], [3.2, 720, 1280]]);
+  assert.deepEqual([...$("#preset").options].map((option) => option.value), [portrait.name]);
+  $("#library-tab").click();
+  action("超分").click();
+  await settleAddon();
+  assert.equal(uploads[0].get("kind"), "video");
+  assert.equal(uploads[0].get("file").size, bytes.length);
+  assert.deepEqual(jobs, [{ preset: up.name, video: "video-ref", prompt: archived.prompt, characterName: archived.characterName }]);
+  assert.match($('[data-job-id="43"]').textContent, /排队中/);
+});
+
+test("advanced overrides are sent only when explicitly selected", async (t) => {
+  const simple = { ...portrait, maxRefVideos: 0, maxRefAudios: 0 };
+  const { $, window, calls } = await openAddon(t, {
+    setup(win) {
+      const fetch = win.fetch;
+      win.fetch = (url, init) => url === api + "/presets" ? Response.json({ presets: [simple] }) : fetch(url, init);
+    }
+  });
+  assert.equal($("#advanced-box").hidden, false);
+  assert.equal($("#advanced-box").open, false);
+  $("#prompt").value = "夜幕落下";
+  $("#job-form").requestSubmit();
+  await settleAddon();
+
+  $("#compose-tab").click();
+  $("#advanced-box").open = true;
+  for (const [selector, value] of [["#opt-interpolate", "false"], ["#opt-resolution", "720x1280"], ["#opt-steps", "28"]]) {
+    $(selector).value = value;
+    $(selector).dispatchEvent(new window.Event("change"));
+  }
+  $("#job-form").requestSubmit();
+  await settleAddon();
+  const [defaults, custom] = calls.filter((call) => call.path === api + "/jobs").map((call) => JSON.parse(call.init.body));
+  for (const key of ["interpolate", "width", "height", "sampler_steps"]) assert.equal(Object.hasOwn(defaults, key), false);
+  assert.equal(custom.interpolate, false);
+  assert.deepEqual([custom.width, custom.height, custom.sampler_steps], [720, 1280, 28]);
+});
+
+test("background polling reports completion and failure and the toast opens the matching card", async (t) => {
+  const timers = new Map();
+  let timerId = 0;
+  const scrolled = [];
+  const jobStates = new Map([[42, "pending"], [43, "running"], [44, "running"]]);
+  const { $ } = await openAddon(t, {
+    initialTab: null,
+    setup(win) {
+      Object.defineProperty(win.document, "hidden", { value: false });
+      win.setTimeout = (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; };
+      win.clearTimeout = (key) => timers.delete(key);
+      win.HTMLElement.prototype.scrollIntoView = function () { scrolled.push(this.dataset.jobId); };
+      win.HTMLMediaElement.prototype.pause = () => {};
+      win.localStorage.setItem("rph-h3-jobs-v2", JSON.stringify([...jobStates].map(([id, status]) => ({
+        id, status, preset: portrait.name, prompt: "月下相见", characterName: "林晚"
+      }))));
+      const fetch = win.fetch;
+      win.fetch = (url, init) => {
+        const match = /\/jobs\/(\d+)$/.exec(url);
+        if (!match) return fetch(url, init);
+        const id = Number(match[1]);
+        const status = jobStates.get(id);
+        return Response.json({ job: { id, status, has_video: status === "done", error: status === "failed" ? "生成超时" : "" } });
+      };
+    }
+  });
+  const runTimer = async (delay) => {
+    const [key, timer] = [...timers].find(([, entry]) => entry.ms === delay);
+    timers.delete(key);
+    await timer.fn();
+  };
+  jobStates.set(42, "done");
+  await runTimer(0);
+  assert.equal($("dialog").open, false);
+  assert.equal($("dialog #h3-toast"), null);
+  assert.equal($("#h3-toast").hidden, false);
+  assert.match($("#h3-toast").textContent, /《林晚》视频已生成 · 点击观看/);
+  $("#h3-toast-message").click();
+  assert.equal($("dialog").open, true);
+  assert.equal($("#library").hidden, false);
+  assert.equal($("#h3-toast").hidden, true);
+  assert.deepEqual(scrolled, ["42"]);
+  await settleAddon();
+
+  $("#compose-tab").click();
+  jobStates.set(43, "failed");
+  await runTimer(4000);
+  assert.equal($("#h3-toast").hidden, false);
+  assert.match($("#h3-toast").textContent, /视频生成失败：生成超时/);
+  $("#h3-toast-close").click();
+  assert.equal($("#compose").hidden, false);
+  assert.equal($("#h3-toast").hidden, true);
+  jobStates.set(44, "failed");
+  await runTimer(4000);
+  assert.equal($("#h3-toast").hidden, false);
+  await runTimer(8000);
+  assert.equal($("#h3-toast").hidden, true);
+});
+
+test("library character and keyword filters, storage summary and chunked batch deletion work together", async (t) => {
+  let archived = Array.from({ length: 13 }, (_, index) => ({
+    h3JobId: index + 2, characterName: "林晚", prompt: "雪夜 " + index, preset: portrait.name
+  }));
+  const queries = [];
+  const chunks = [];
+  const confirms = [];
+  let searchTimer;
+  const { $, ui, window } = await openAddon(t, {
+    initialTab: "library",
+    setup(win) {
+      win.confirm = (message) => { confirms.push(message); return true; };
+      win.localStorage.setItem("rph-h3-jobs-v1", JSON.stringify([
+        { id: 1, status: "failed", characterName: "沈知夏", prompt: "RAIN", preset: portrait.name }
+      ]));
+      win.setTimeout = (fn, ms) => { assert.equal(ms, 250); searchTimer = fn; return 1; };
+      win.clearTimeout = () => {};
+      const fetch = win.fetch;
+      win.fetch = async (url, init) => {
+        const { pathname, searchParams } = new URL(url, origin);
+        if (pathname === api + "/library") {
+          queries.push(searchParams);
+          const items = archived.filter((item) =>
+            (!searchParams.has("character") || item.characterName === searchParams.get("character")) &&
+            (!searchParams.has("q") || item.prompt.includes(searchParams.get("q"))));
+          return Response.json({
+            items, characters: items.length ? ["林晚"] : [], totalCount: archived.length, totalVideoBytes: archived.length * 1048576
+          });
+        }
+        if (pathname === api + "/jobs/batch-delete") {
+          const { ids } = JSON.parse(init.body);
+          chunks.push(ids);
+          archived = archived.filter((item) => !ids.includes(item.h3JobId));
+          return Response.json({ ok: true, deleted: ids, failed: [] });
+        }
+        return fetch(url, init);
+      };
+    }
+  });
+  assert.equal($("#lib-stats").textContent, "已归档 13 条成片 · 视频占用 13.00 MB");
+  assert.deepEqual([...$("#lib-char-select").options].map((option) => option.value), ["", "林晚", "沈知夏"]);
+  $("#lib-char-select").value = "林晚";
+  $("#lib-char-select").dispatchEvent(new window.Event("change"));
+  await settleAddon();
+  assert.equal(queries.at(-1).get("character"), "林晚");
+  assert.equal(ui.querySelectorAll("#jobs .job").length, 13);
+  $("#lib-char-select").value = "";
+  $("#lib-char-select").dispatchEvent(new window.Event("change"));
+  await settleAddon();
+  $("#lib-search").value = "Rain";
+  $("#lib-search").dispatchEvent(new window.Event("input"));
+  assert.equal(queries.at(-1).has("q"), false);
+  searchTimer();
+  await settleAddon();
+  assert.equal(queries.at(-1).get("q"), "Rain");
+  assert.deepEqual([...ui.querySelectorAll("#jobs .job")].map((card) => card.dataset.jobId), ["1"]);
+  $("#lib-search").value = "";
+  $("#lib-search").dispatchEvent(new window.Event("input"));
+  searchTimer();
+  await settleAddon();
+
+  $("#lib-batch-toggle").click();
+  $("[data-job-id='1'] input").click();
+  assert.equal($("#lib-batch-count").textContent, "已选 1 条");
+  $("#lib-batch-all").click();
+  assert.equal($("#lib-batch-count").textContent, "已选 14 条");
+  $("#lib-batch-delete").click();
+  await settleAddon();
+  assert.equal(confirms.length, 1);
+  assert.deepEqual(chunks.map((chunk) => chunk.length), [12, 2]);
+  assert.deepEqual(chunks.flat().sort((a, b) => a - b), Array.from({ length: 14 }, (_, index) => index + 1));
+  assert.equal($("#jobs").children.length, 0);
+  assert.equal($("#lib-batch-bar").hidden, true);
+  assert.equal($("#lib-stats").hidden, true);
+  assert.equal(window.localStorage.getItem("rph-h3-jobs-v1"), null);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("rph-h3-jobs-v2")), []);
 });

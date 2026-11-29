@@ -25,6 +25,15 @@
         if (modalProgressBar) modalProgressBar.style.width = value + '%';
         if (modalProgressValue) modalProgressValue.textContent = Math.round(value) + '%';
     }
+    function formatBytes(bytes) {
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let value = Math.max(0, Number(bytes) || 0), index = 0;
+        while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
+        return value.toFixed(index === 0 ? 0 : 1) + ' ' + units[index];
+    }
+    function isDangerousDrop(local, remote) {
+        return Boolean(remote && remote.entryCount >= 50 && (local.entryCount <= 10 || (local.entryCount < remote.entryCount * 0.4 && local.totalBytes < remote.totalBytes * 0.4)));
+    }
     async function request(path, options = {}, acceptConflict = false) {
         for (let attempt = 0; ; attempt++) {
             const controller = new AbortController();
@@ -184,7 +193,7 @@
         } while (cursor);
         return deleted;
     }
-    async function upload(automatic) {
+    async function upload(automatic, options = {}) {
         if (!window.RPHubExternal || RPHubExternal.version !== 2) throw C.fail('作者适配接口未就绪。');
         const flushed = await RPHubExternal.flush();
         if (flushed?.ok !== true) throw C.fail(flushed?.reason || '作者数据未确认保存。');
@@ -196,6 +205,13 @@
             if (automatic && snapshot.committed === localRoot.checksum && Date.now() - snapshot.verifiedAt < 3600000) { await P.acknowledge(snapshot.watermark); return '本地无变化，已保存'; }
             const reply = await post({ action: 'status' });
             const remote = reply.manifest ? await C.validateManifest(reply.manifest) : null;
+            if (remote?.checksum !== localRoot.checksum && isDangerousDrop(localRoot, remote) && !options.force) {
+                const summary = '云端 ' + remote.entryCount + ' 条（' + formatBytes(remote.totalBytes) + '）→ 本地 ' + localRoot.entryCount + ' 条（' + formatBytes(localRoot.totalBytes) + '）';
+                if (automatic) throw C.fail('检测到本地数据大幅减少（' + summary + '），已拦截自动上传；如需找回旧存档请点「从云端恢复」。', 409, { blockedDrop: true });
+                if (options.interactive && typeof confirm === 'function') {
+                    if (!confirm('检测到本地数据大幅减少（' + summary + '），继续上传会覆盖云端备份！\n如需取回云端数据请点取消并选择「从云端恢复」。确定仍要覆盖云端吗？')) throw C.fail('已取消覆盖云端。', 409, { blockedDrop: true });
+                } else throw C.fail('检测到本地数据大幅减少（' + summary + '），已阻止覆盖云端。', 409, { blockedDrop: true });
+            }
             let reclaimed = 0;
             if (remote?.checksum !== localRoot.checksum) {
                 const known = new Set((remote?.packs || []).map(p => p.checksum));
@@ -239,6 +255,7 @@
             const keysTx = db.transaction('packs', 'readonly'), keysRequest = keysTx.objectStore('packs').getAllKeys();
             const obsolete = (await P.txDone(keysTx, () => keysRequest.result)).filter(key => !active.has(key));
             if (obsolete.length) { const cleanup = db.transaction('packs', 'readwrite'); for (const key of obsolete) cleanup.objectStore('packs').delete(key); await P.txDone(cleanup); }
+            if (cloudBlock && modalRoot.classList.contains('is-open')) void refreshCloud(true);
             return remote?.checksum === localRoot.checksum ? '已是最新' : '上传完成';
         } finally { db.close(); }
     }
@@ -397,7 +414,7 @@
         localStorage.setItem('rp_hub_sync_last_result_v1', JSON.stringify({ at: Date.now(), ok }));
         renderLastSync();
     }
-    async function operate(kind, automatic = false) {
+    async function operate(kind, automatic = false, options = {}) {
         if (running) return running;
         ui.busy = true; ui.automatic = automatic;
         setActionsDisabled(true);
@@ -407,10 +424,22 @@
         running = (async () => {
             try {
                 if (preparing) await preparing;
-                const result = await exclusive(async () => kind === 'pull' ? download() : kind === 'rebuild' ? (await buildSnapshot(true), '本地索引已重建') : upload(automatic));
+                const result = await exclusive(async () => {
+                    if (kind === 'pull') return download();
+                    if (kind === 'rebuild') { await buildSnapshot(true); return '本地索引已重建'; }
+                    if (kind === 'rollback') {
+                        await post({ action: 'rollback', version: options.version });
+                        return '云端已回滚到 v' + options.version;
+                    }
+                    return upload(automatic, options);
+                });
                 if (automatic) lastAutoSaveError = '';
                 progress(100, result); lastResult(true);
                 if (kind === 'pull') location.replace('/');
+                if (kind === 'rollback') {
+                    await refreshCloud(true);
+                    if (confirm(result + '，是否立即从云端恢复到本地？')) location.replace('/sync-restore');
+                }
             } catch (e) {
                 if (automatic) lastAutoSaveError = e.message;
                 progress(ui.progress, e.message); lastResult(false);
@@ -586,6 +615,29 @@
     grid-template-columns: 1fr 1fr;
     gap: 10px;
 }
+
+.rp-sync-cloud {
+    margin-top: 12px;
+    padding: 10px 0;
+    border-block: 1px solid #e2e8f0;
+    color: #475569;
+    font-size: 12px;
+    line-height: 1.5;
+}
+.rp-sync-cloud__current, .rp-sync-cloud__capacity { margin: 0; }
+.rp-sync-cloud__current { color: #1e293b; font-weight: 600; }
+.rp-sync-cloud__history { margin: 4px 0; padding: 0; list-style: none; }
+.rp-sync-cloud__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rp-sync-cloud__row .rp-sync-modal__button { flex: none; min-width: 44px; min-height: 44px; padding: 0 8px; font-size: 12px; }
+.rp-sync-cloud__capacity { margin-top: 4px; }
+.rp-sync-cloud__bar { display: flex; height: 5px; margin-top: 5px; overflow: hidden; border-radius: 4px; background: #e2e8f0; }
+.rp-sync-cloud__bar[hidden] { display: none; }
+.rp-sync-cloud__bar span:nth-child(1) { background: #3b82f6; }
+.rp-sync-cloud__bar span:nth-child(2) { background: #0d9488; }
+.rp-sync-cloud__bar span:nth-child(3) { background: #8b5cf6; }
+.rp-sync-cloud__bar.is-warning span:nth-child(1) { background: #b45309; }
+.rp-sync-cloud__bar.is-warning span:nth-child(2) { background: #c2410c; }
+.rp-sync-cloud__bar.is-warning span:nth-child(3) { background: #be123c; }
 
 .rp-sync-auto-save {
     margin-top: 14px;
@@ -942,6 +994,7 @@
     }
 
     let modalRoot = null, modalStatus = null, modalProgressBar = null, modalProgressValue = null;
+    let cloudBlock = null, cloudRefresh = 0;
     let pushButton = null, pullButton = null, rebuildButton = null;
     let autoSaveToggle = null, autoSaveMinutesInput = null, autoSaveStatus = null, lastSyncBadge = null;
     let passwordModalRoot = null, passwordInput = null, passwordStatus = null, passwordSubmitButton = null;
@@ -965,12 +1018,57 @@
     }
     function setActionsDisabled(disabled) {
         for (const button of [pushButton, pullButton, rebuildButton]) if (button) button.disabled = disabled;
+        if (cloudBlock) for (const button of cloudBlock.querySelectorAll('button')) button.disabled = disabled;
     }
     function syncAutoSaveUi() {
         if (!autoSaveToggle) return;
         autoSaveToggle.checked = enabled();
         if (autoSaveMinutesInput.value === '' || document.activeElement !== autoSaveMinutesInput) autoSaveMinutesInput.value = minutes();
         autoSaveStatus.textContent = running && ui.automatic ? '正在自动上传…' : enabled() ? ((remaining <= 0 ? '即将自动保存' : '约 ' + Math.max(1, Math.ceil(remaining / 60000)) + ' 分钟后自动保存') + (lastAutoSaveError ? '；上次失败：' + lastAutoSaveError : '')) : '自动保存已关闭';
+    }
+    function snapshotText(m) {
+        return 'v' + m.version + ' · ' + m.entryCount + ' 条 · ' + formatBytes(m.totalBytes) + ' · ' + new Date(m.updatedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+    async function refreshCloud(fresh = false) {
+        if (!cloudBlock) return;
+        const refresh = ++cloudRefresh;
+        const [status, storage] = await Promise.allSettled([
+            post({ action: 'status' }),
+            request('/api/rp-storage' + (fresh ? '?fresh=1' : '')).then(response => response.json())
+        ]);
+        if (refresh !== cloudRefresh) return;
+        const current = cloudBlock.querySelector('.rp-sync-cloud__current');
+        const history = cloudBlock.querySelector('.rp-sync-cloud__history');
+        const capacity = cloudBlock.querySelector('.rp-sync-cloud__capacity');
+        const bar = cloudBlock.querySelector('.rp-sync-cloud__bar');
+        history.replaceChildren();
+        if (status.status === 'fulfilled') {
+            const { manifest, history: snapshots } = status.value;
+            current.textContent = manifest ? '云端当前：' + snapshotText(manifest) : '云端暂无备份';
+            for (const snapshot of (snapshots || []).slice(0, 2)) {
+                const row = document.createElement('li'), label = document.createElement('span'), button = document.createElement('button');
+                row.className = 'rp-sync-cloud__row';
+                label.textContent = snapshotText(snapshot);
+                button.type = 'button';
+                button.className = 'rp-sync-modal__button';
+                button.textContent = '回滚';
+                button.setAttribute('aria-label', '回滚到 v' + snapshot.version);
+                button.disabled = ui.busy;
+                button.addEventListener('click', () => {
+                    if (!running && confirm('确定将云端备份回滚到 v' + snapshot.version + ' 吗？')) operate('rollback', false, { version: snapshot.version }).catch(() => { /* 错误已显示在同步面板 */ });
+                });
+                row.append(label, button);
+                history.append(row);
+            }
+        } else current.textContent = '云端状态读取失败：' + status.reason.message;
+        history.hidden = !history.children.length;
+        bar.hidden = storage.status !== 'fulfilled';
+        if (storage.status === 'fulfilled') {
+            const { breakdown: { sync, images, videos }, quotaBytes, totalBytes, totalHuman, warning, truncated } = storage.value;
+            capacity.textContent = 'R2 空间：同步 ' + sync.human + ' · 图片 ' + images.human + ' · 视频 ' + videos.human + '（共 ' + (truncated ? '至少 ' : '') + totalHuman + ' / 10 GB）';
+            bar.classList.toggle('is-warning', warning);
+            [sync, images, videos].forEach(({ bytes }, index) => { bar.children[index].style.width = bytes / Math.max(quotaBytes, totalBytes) * 100 + '%'; });
+        } else capacity.textContent = 'R2 空间读取失败：' + storage.reason.message;
     }
     function ensureModal() {
         if (modalRoot) return;
@@ -1001,6 +1099,12 @@
                     <button type="button" class="rp-sync-action-button" data-action="pull">从云端恢复</button>
                     <button type="button" class="rp-sync-action-button" data-action="rebuild">重建本地索引</button>
                 </div>
+                <section class="rp-sync-cloud" aria-label="云端备份和空间">
+                    <p class="rp-sync-cloud__current" aria-live="polite">正在读取云端状态…</p>
+                    <ul class="rp-sync-cloud__history" aria-label="历史版本" hidden></ul>
+                    <p class="rp-sync-cloud__capacity">正在读取 R2 空间…</p>
+                    <div class="rp-sync-cloud__bar" aria-hidden="true" hidden><span></span><span></span><span></span></div>
+                </section>
                 <section class="rp-sync-auto-save" aria-label="自动保存">
                     <div class="rp-sync-auto-save__row">
                         <label class="rp-sync-auto-save__toggle"><input type="checkbox" data-action="auto-save-toggle"><span>自动保存</span></label>
@@ -1028,6 +1132,7 @@
             return;
         }
         pushButton = modalRoot.querySelector('[data-action="push"]');
+        cloudBlock = modalRoot.querySelector('.rp-sync-cloud');
         rebuildButton = modalRoot.querySelector('[data-action="rebuild"]');
         autoSaveToggle = modalRoot.querySelector('[data-action="auto-save-toggle"]');
         autoSaveMinutesInput = modalRoot.querySelector('[data-action="auto-save-minutes"]');
@@ -1048,7 +1153,7 @@
         });
         modalRoot.querySelector('.rp-sync-modal__close').addEventListener('click', () => modalRoot.classList.remove('is-open'));
         modalRoot.querySelector('.rp-sync-modal__backdrop').addEventListener('click', () => modalRoot.classList.remove('is-open'));
-        pushButton.addEventListener('click', () => operate('push').catch(() => {}));
+        pushButton.addEventListener('click', () => operate('push', false, { interactive: true }).catch(() => { /* 错误已显示在同步面板 */ }));
         pullButton.addEventListener('click', async () => {
             if (running && ui.automatic) { showSyncNotice('正在自动上传，请稍后。'); return; }
             if (running) return;
@@ -1067,6 +1172,7 @@
         renderLastSync();
         syncAutoSaveUi();
         modalRoot.classList.add('is-open');
+        void refreshCloud();
     }
     // Esc 逐层关闭：提示框 → 密码框 → 主面板（恢复页的主面板不可关，误关会误导恢复状态）。
     document.addEventListener('keydown', event => {
