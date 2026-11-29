@@ -28,7 +28,7 @@ const env = {
   H3_ACCESS_TOKEN: "pass + phrase",
   RP_SYNC_PASSWORD: "sync-only-pass",
   H3_CARD_CODE: "card-secret-123",
-  H3_BASE_URL: "https://h3.coolhs.com"
+  H3_BASE_URL: "https://h3.example"
 };
 const id = 42;
 const mediaPath = "/__h3/media/" + id;
@@ -136,7 +136,7 @@ async function openAddon(t, {
   };
   let unlocked = !requireAuth;
   let hasCard = cardConfigured;
-  let activeBase = "https://h3.coolhs.com";
+  let activeBase = "https://h3.example";
   window.fetch = async (url, init = {}) => {
     const path = new URL(url, origin).pathname;
     calls.push({ url, path, init });
@@ -147,7 +147,7 @@ async function openAddon(t, {
         cardConfigured: hasCard,
         cardSource: hasCard ? "local" : "none",
         baseUrl: activeBase,
-        defaultBaseUrl: "https://h3.coolhs.com",
+        defaultBaseUrl: "https://h3.example",
         serverCardConfigured: false,
         r2Enabled,
         addonVersion: ADDON_VERSION
@@ -163,7 +163,7 @@ async function openAddon(t, {
     if (path === api + "/config") {
       if (init.method === "DELETE") {
         hasCard = false;
-        activeBase = "https://h3.coolhs.com";
+        activeBase = "https://h3.example";
         return Response.json({ ok: true, cardConfigured: false, cardSource: "none", baseUrl: activeBase, defaultBaseUrl: activeBase, serverCardConfigured: false });
       }
       const b = JSON.parse(init.body);
@@ -171,7 +171,7 @@ async function openAddon(t, {
       if (b.baseUrl) activeBase = b.baseUrl;
       return Response.json({
         ok: true, cardConfigured: true, cardSource: "local",
-        baseUrl: activeBase, defaultBaseUrl: "https://h3.coolhs.com",
+        baseUrl: activeBase, defaultBaseUrl: "https://h3.example",
         serverCardConfigured: false, presets: [portrait, landscape], source: "live"
       });
     }
@@ -1307,7 +1307,7 @@ test("library background poll preserves deep pages, filter switches abort stale 
   window.fetch = async (url, init = {}) => {
     const u = new URL(url, origin);
     if (u.pathname === api + "/status") {
-      return Response.json({ authRequired: false, authenticated: true, cardConfigured: true, cardSource: "local", baseUrl: "https://h3.coolhs.com", defaultBaseUrl: "https://h3.coolhs.com", serverCardConfigured: false, r2Enabled: true, addonVersion: ADDON_VERSION });
+      return Response.json({ authRequired: false, authenticated: true, cardConfigured: true, cardSource: "local", baseUrl: "https://h3.example", defaultBaseUrl: "https://h3.example", serverCardConfigured: false, r2Enabled: true, addonVersion: ADDON_VERSION });
     }
     if (u.pathname === api + "/library") {
       libQueries.push(u.search);
@@ -1870,7 +1870,7 @@ test("Worker /config rejects non-H3 200 JSON and DELETE cleans R2 archive even i
 
 test("Security: custom baseUrl never leaks env.H3_CARD_CODE and blocks siteOrigin self-loop", async (t) => {
   const ctx = makeContext();
-  const testEnv = { RP_SYNC_PASSWORD: "pw", H3_CARD_CODE: "SUPER-SECRET-ENV-CARD", H3_BASE_URL: "https://h3.coolhs.com" };
+  const testEnv = { RP_SYNC_PASSWORD: "pw", H3_CARD_CODE: "SUPER-SECRET-ENV-CARD", H3_BASE_URL: "https://h3.example" };
   let outboundCalls = 0;
   let lastAuth = "";
   let lastHost = "";
@@ -1929,7 +1929,7 @@ test("Frontend refuses saving a custom baseUrl without cardCode when currently u
         if (p === api + "/status") {
           return Response.json({
             authRequired: false, authenticated: true, cardConfigured: true, cardSource: "server",
-            baseUrl: "https://h3.coolhs.com", defaultBaseUrl: "https://h3.coolhs.com",
+            baseUrl: "https://h3.example", defaultBaseUrl: "https://h3.example",
             serverCardConfigured: true, r2Enabled: true, addonVersion: ADDON_VERSION
           });
         }

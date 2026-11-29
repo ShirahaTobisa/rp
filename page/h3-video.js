@@ -555,7 +555,7 @@
               <div id="conn-editor" style="display:grid;gap:8px;">
                 <div class="field">
                   <label for="h3-base-url">H3 接口地址</label>
-                  <input id="h3-base-url" type="url" placeholder="https://h3.coolhs.com" autocomplete="off">
+                  <input id="h3-base-url" type="url" placeholder="https://your-h3-api.example" autocomplete="off">
                 </div>
                 <div class="field">
                   <label for="h3-card-code">H3 密钥 / 卡密</label>
@@ -1178,7 +1178,7 @@
   }
 
   function shortHost(rawUrl) {
-    try { return new URL(rawUrl).host; } catch { return rawUrl || "h3.coolhs.com"; }
+    try { return new URL(rawUrl).host; } catch { return rawUrl || ""; }
   }
 
   function renderConnBox() {
@@ -1188,8 +1188,8 @@
     connEditor.hidden = !showEditor;
     cancelConnBtn.hidden = !configured;
     clearConnBtn.hidden = status?.cardSource !== "local";
-    const activeBase = status?.baseUrl || status?.defaultBaseUrl || "https://h3.coolhs.com";
-    if (!baseUrlInput.value.trim()) baseUrlInput.value = activeBase;
+    const activeBase = status?.baseUrl || status?.defaultBaseUrl || "";
+    if (!baseUrlInput.value.trim() && activeBase) baseUrlInput.value = activeBase;
     if (configured) {
       connHost.textContent = "已连接 " + shortHost(activeBase);
       connSrc.textContent = status.cardSource === "local" ? "本地配置" : "服务端默认";
@@ -1325,9 +1325,14 @@
   async function saveConnection() {
     const baseUrl = baseUrlInput.value.trim();
     const cardCode = cardInput.value.trim();
-    const defaultBase = status?.defaultBaseUrl || "https://h3.coolhs.com";
+    const defaultBase = status?.defaultBaseUrl || "";
+    if (!baseUrl && !defaultBase) {
+      showNotice("请先填写 H3 接口地址。", true);
+      baseUrlInput.focus();
+      return;
+    }
     const norm = (u) => u.replace(/\/+$/, "").replace(/\/(?:api\/v1|v1)$/i, "").toLowerCase();
-    const switchingToCustom = Boolean(baseUrl && norm(baseUrl) !== norm(defaultBase));
+    const switchingToCustom = Boolean(baseUrl && (!defaultBase || norm(baseUrl) !== norm(defaultBase)));
     if (!cardCode && (!status?.cardConfigured || (switchingToCustom && status?.cardSource !== "local"))) {
       showNotice(switchingToCustom ? "使用自定义 H3 接口地址时请填写对应的 H3 卡密。" : "请先粘贴 H3 卡密。", true);
       cardInput.focus();
@@ -1376,7 +1381,7 @@
         defaultBaseUrl: res.defaultBaseUrl,
         serverCardConfigured: Boolean(res.serverCardConfigured)
       };
-      baseUrlInput.value = res.baseUrl || res.defaultBaseUrl || "https://h3.coolhs.com";
+      baseUrlInput.value = res.baseUrl || res.defaultBaseUrl || "";
       allPresets = [];
       presetChoices = [];
       presetInput.replaceChildren();
@@ -1401,7 +1406,7 @@
   });
   editConnBtn.addEventListener("click", () => {
     editingConn = true;
-    baseUrlInput.value = status?.baseUrl || status?.defaultBaseUrl || "https://h3.coolhs.com";
+    baseUrlInput.value = status?.baseUrl || status?.defaultBaseUrl || "";
     cardInput.value = "";
     renderConnBox();
     cardInput.focus();

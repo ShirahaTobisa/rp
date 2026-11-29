@@ -792,8 +792,7 @@ async function collectBlob(chunks, limit, tooLarge, type) {
     });
 }
 
-// H3 上游协议与素材上传。
-const DEFAULT_H3_BASE_URL = "https://h3.coolhs.com";
+// H3 上游协议与素材上传（不内置第三方默认地址，由用户自填或环境变量配置）。
 function isMediaType(kind, raw) {
     const type = raw?.split(";")[0].trim().toLowerCase() ?? "";
     return !type || type === "application/octet-stream" || (kind === "poster" ? /^image\/(?:avif|gif|jpeg|png|webp)$/.test(type) : /^video\/(?:mp4|webm|quicktime|ogg)$/.test(type));
@@ -931,9 +930,11 @@ class H3ApiError extends Error {
     }
 }
 function normalizeH3BaseUrl(raw) {
+    const text = raw?.trim() || "";
+    if (!text) throw new H3ApiError(503, "invalid_h3_config", "请先配置 H3 接口地址");
     let url;
     try {
-        url = new URL(raw?.trim() || DEFAULT_H3_BASE_URL);
+        url = new URL(text);
     } catch {
         throw new H3ApiError(503, "invalid_h3_config", "H3 服务地址配置无效");
     }
@@ -1700,7 +1701,7 @@ async function deleteH3JobFromR2(env, id) {
 async function deleteH3JobEverywhere(env, base, card, id) {
     const bucket = env.RP_SYNC_R2;
     if (bucket) await deleteH3JobFromR2(env, id);
-    if (card || !bucket) {
+    if ((base && card) || !bucket) {
         try {
             await deleteH3Job(base, requireH3Card(card), id);
         } catch (error) {
@@ -2038,7 +2039,7 @@ async function h3ReadJob(env, ctx, base, card, id) {
         job = await getH3Job(base, requireH3Card(card), id);
     } catch (error) {
         // H3 在三天后清理任务，R2 中已归档的成片仍可播放。
-        if (meta && (!card || error instanceof H3ApiError && error.status === 404)) {
+        if (meta && (!base || !card || error instanceof H3ApiError && error.status === 404)) {
             return h3JobDetails(normalizeJob({ id, status: 'done' }), meta);
         }
         throw error;
@@ -2138,25 +2139,26 @@ async function h3(request, env, ctx, url) {
             return errorReply(403, 'invalid_origin', '请从当前站点操作');
         }
         const secure = url.protocol === 'https:';
-        const resolveDefaultBase = async () => normalizeH3BaseUrl(
-            String(env.H3_BASE_URL || '').trim() ||
-            (await config(env, ctx).catch(() => null))?.video?.h3?.base ||
-            DEFAULT_H3_BASE_URL
-        );
+        const resolveDefaultBase = async () => {
+            const raw = String(env.H3_BASE_URL || '').trim() ||
+                String((await config(env, ctx).catch(() => null))?.video?.h3?.base || '').trim();
+            return raw ? normalizeH3BaseUrl(raw) : '';
+        };
         if (method === 'GET' && path === '/__h3/api/status') {
             const authed = await h3Authorized(request, h3Pass, origin);
-            const defaultBaseUrl = authed ? await resolveDefaultBase().catch(() => DEFAULT_H3_BASE_URL) : DEFAULT_H3_BASE_URL;
-            const hasCustomBase = Boolean(cookieBase && cookieBase !== defaultBaseUrl);
+            const serverBase = await resolveDefaultBase().catch(() => '');
+            const activeBase = cookieBase || serverBase;
+            const hasCustomBase = Boolean(cookieBase && cookieBase !== serverBase);
             const statusCard = hasCustomBase ? cookieCard : (cookieCard || envCard);
-            const statusSource = cookieCard ? 'local' : (!hasCustomBase && envCard) ? 'server' : 'none';
+            const statusSource = cookieCard ? 'local' : (!hasCustomBase && serverBase && envCard) ? 'server' : 'none';
             return reply({
                 authRequired: Boolean(h3Pass),
                 authenticated: authed,
-                cardConfigured: Boolean(statusCard),
+                cardConfigured: Boolean(activeBase && statusCard),
                 cardSource: statusSource,
-                baseUrl: authed ? (cookieBase || defaultBaseUrl) : DEFAULT_H3_BASE_URL,
-                defaultBaseUrl,
-                serverCardConfigured: Boolean(envCard),
+                baseUrl: authed ? activeBase : '',
+                defaultBaseUrl: authed ? serverBase : '',
+                serverCardConfigured: Boolean(serverBase && envCard),
                 r2Enabled: Boolean(bucket),
                 addonVersion: H3_ADDON_VERSION
             });
@@ -2221,11 +2223,11 @@ async function h3(request, env, ctx, url) {
             if (clearAll) {
                 return reply({
                     ok: true,
-                    cardConfigured: Boolean(envCard),
-                    cardSource: envCard ? 'server' : 'none',
+                    cardConfigured: Boolean(defaultBaseUrl && envCard),
+                    cardSource: (defaultBaseUrl && envCard) ? 'server' : 'none',
                     baseUrl: defaultBaseUrl,
                     defaultBaseUrl,
-                    serverCardConfigured: Boolean(envCard)
+                    serverCardConfigured: Boolean(defaultBaseUrl && envCard)
                 }, 200, [h3CardCookie('', secure), h3BaseCookie('', secure)]);
             }
             if (body.cardCode !== undefined && typeof body.cardCode !== 'string') {
@@ -2240,6 +2242,9 @@ async function h3(request, env, ctx, url) {
             }
             const validatedBase = body.baseUrl !== undefined ? validateUserH3BaseUrl(body.baseUrl, origin) : cookieBase;
             const effectiveBase = validatedBase || defaultBaseUrl;
+            if (!effectiveBase) {
+                return errorReply(400, 'invalid_base_url', '请填写 H3 接口地址');
+            }
             const isCustomBase = effectiveBase !== defaultBaseUrl;
             // 严禁把服务端环境变量 H3_CARD_CODE 发往用户自定义域名。
             const effectiveCard = isCustomBase ? (nextCard || cookieCard) : (nextCard || cookieCard || envCard);
