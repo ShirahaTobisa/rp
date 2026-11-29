@@ -17,7 +17,7 @@ const pageDir = join(here, '..', 'page');
 // docs/index.html 是部署器前端页（仓库 Pages 站点）；本地缺该文件时跳过对应 UI 断言而非崩掉
 let docsHtml = '';
 try { docsHtml = readFileSync(join(here, '..', 'docs', 'index.html'), 'utf8'); } catch { }
-const RAW_PREFIX = 'https://raw.githubusercontent.com/cy-2-u/rp/main/page/';
+const RAW_PREFIX = 'https://raw.githubusercontent.com/houssetkrier-collab/rp/main/page/';
 const API_BASE = 'https://api.cloudflare.com/client/v4';
 const TOKEN = 'tok-abc-123';
 const PASSWORD = 'pw-123';

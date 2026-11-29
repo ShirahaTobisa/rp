@@ -37,7 +37,9 @@ const client = {
     RPCore: 'readonly', RPClient: 'readonly', RPSync: 'readonly',
     RPHubExternal: 'readonly', RPH_SYNC_TRACKER: 'readonly',
     RPH_R2_OPEN_SYNC: 'readonly', RPH_MAGIC_FLUSH_IMAGES: 'readonly',
-    RPHubStorage: 'readonly', RPHubUtils: 'readonly', RPHubCardUtils: 'readonly',
+    RPH_H3_OPEN: 'readonly', RPH_H3_SET_BADGE: 'readonly',
+    RPHubStorage: 'readonly', RPHubConfig: 'readonly', RPHubUtils: 'readonly', RPHubCardUtils: 'readonly',
+    Node: 'readonly', NodeFilter: 'readonly', Range: 'readonly',
     Vue: 'readonly'
 };
 

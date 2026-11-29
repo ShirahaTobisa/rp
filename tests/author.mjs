@@ -60,7 +60,13 @@ const domAnchors = {
     '输入框': anchorField('input'),
     '聊天滚动容器': anchorField('chat'),
     '滚动按钮容器 input-area-mobile': '.input-area-mobile',
-    '模型控件 settings-control': 'settings-control'
+    '模型控件 settings-control': 'settings-control',
+    '消息操作栏': anchorField('msgBar'),
+    '消息容器': anchorField('msgShell'),
+    '消息气泡': anchorField('msgBubble'),
+    '消息正文': anchorField('msgBody'),
+    '思考块容器': anchorField('msgThinking'),
+    '消息头像': anchorField('msgAvatar')
 };
 // fixture 是作者前端的本地快照，因版权不入公开仓库：缺失时跳过而非失败。
 const present = await readdir(fixtureDir, { recursive: true }).catch(() => []);

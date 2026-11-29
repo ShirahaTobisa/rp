@@ -1,56 +1,99 @@
-// H3 视频抽屉与 RP-Hub 消息入口。
+// H3 视频原生影视工作台（v2.0）：双主题融入、高光预设联动、划词拍片、忠实分镜与分页角色库。
 (() => {
   "use strict";
+
+  const rootId = "rph-h3-addon-root";
+  if (!document.body || document.getElementById(rootId)) return;
+
+  const FALLBACK_INLINE_STYLES = `
+    .magic-h3-badge{margin-left:auto;min-width:1.25rem;height:1.25rem;padding:0 5px;border-radius:999px;background:rgb(var(--primary-500,90 111 240));color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+    .magic-h3-badge[hidden]{display:none}
+    .magic-h3-msg-btn svg{width:0.9rem;height:0.9rem;display:block}
+    .magic-h3-img-btn{position:absolute;left:0.65rem;bottom:0.65rem;z-index:4;display:inline-flex;align-items:center;gap:4px;height:1.85rem;padding:0 0.6rem;border:1px solid rgba(255,255,255,.26);border-radius:999px;background:rgba(15,23,42,.58);color:#fff;font-size:12px;font-weight:600;line-height:1;cursor:pointer;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 2px 8px rgba(15,23,42,.28);transition:opacity .18s ease,transform .18s ease,background .18s ease}
+    .magic-h3-img-btn:hover{background:rgba(90,111,240,.88);transform:translateY(-1px)}
+    .magic-h3-img-btn:focus-visible{outline:2px solid rgb(var(--primary-400,123 143 248));outline-offset:2px}
+    .magic-h3-img-btn svg{width:13px;height:13px;flex:none}
+    .generated-image-card:is(.is-generating,.is-rerolling) .magic-h3-img-btn,.magic-h3-img-btn[hidden]{opacity:0;pointer-events:none;display:none}
+    .magic-h3-inline-card{margin:10px 0 4px;padding:10px 12px;border:1px solid var(--glass-edge,rgba(148,163,184,.3));border-radius:12px;background:rgb(var(--surface,255 255 255)/.78);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:rgb(var(--gray-800,43 43 54));font-size:13px;line-height:1.5;box-shadow:var(--shadow-1,0 2px 8px rgba(15,23,42,.08))}
+    .magic-h3-inline-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+    .magic-h3-inline-title{display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px;color:rgb(var(--primary-600,70 89 226))}
+    .magic-h3-inline-title svg{width:14px;height:14px;flex:none}
+    .magic-h3-inline-meta{font-size:11.5px;color:rgb(var(--gray-500,115 115 132))}
+    .magic-h3-inline-text{margin:0 0 8px;color:rgb(var(--gray-700,64 64 79));white-space:pre-wrap;word-break:break-word;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+    .magic-h3-inline-card.is-expanded .magic-h3-inline-text{display:block;-webkit-line-clamp:unset}
+    .magic-h3-inline-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+    .magic-h3-inline-btn{display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:4px 10px;border-radius:8px;border:1px solid rgb(var(--gray-200,228 228 234));background:rgb(var(--gray-50,247 247 249));color:rgb(var(--gray-700,64 64 79));font-size:12px;font-weight:600;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
+    .magic-h3-inline-btn:hover{border-color:rgb(var(--primary-300,165 181 252));color:rgb(var(--primary-600,70 89 226))}
+    .magic-h3-inline-btn.is-primary{border-color:transparent;background:rgb(var(--primary-500,90 111 240));color:#fff}
+    .magic-h3-inline-btn.is-primary:hover{background:rgb(var(--primary-600,70 89 226));color:#fff}
+    .magic-h3-selection-pill{position:fixed;z-index:9400;display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:0 12px;border:1px solid rgba(90,111,240,.35);border-radius:999px;background:rgb(var(--surface,255 255 255)/.94);color:rgb(var(--primary-600,70 89 226));font-size:12.5px;font-weight:700;cursor:pointer;box-shadow:0 8px 24px rgba(15,23,42,.18);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transform:translate(-50%,-100%);transition:transform .14s ease,background .14s ease}
+    .magic-h3-selection-pill:hover{background:rgb(var(--primary-500,90 111 240));color:#fff}
+    .magic-h3-selection-pill svg{width:13px;height:13px;flex:none}
+    @media (prefers-reduced-motion: reduce){.magic-h3-img-btn,.magic-h3-inline-btn,.magic-h3-selection-pill{transition:none}}
+  `;
+
+  if (!document.getElementById("magic-extension-style") && !document.getElementById("rph-h3-inline-style")) {
+    const s = document.createElement("style");
+    s.id = "rph-h3-inline-style";
+    s.textContent = FALLBACK_INLINE_STYLES;
+    document.head.append(s);
+  }
 
   const DRAWER_STYLES = `
     :host {
       all: initial;
-      color-scheme: dark;
-      --surface: #181e21;
-      --field: #101618;
-      --raised: #222b2e;
-      --line: #3c494b;
-      --text: #eef4f2;
-      --muted: #afc1be;
-      --accent: #9be6d0;
-      --accent-text: #0d2922;
-      --error: #ffb4a7;
-      font: 400 14px/1.45 system-ui, sans-serif;
+      color-scheme: light;
+      --bg: #f7f7f9;
+      --surface: #ffffff;
+      --surface-2: #f0f0f4;
+      --field: #ffffff;
+      --line: #e4e4ea;
+      --line-strong: #ceced7;
+      --text: #1b1b23;
+      --text-2: #40404f;
+      --muted: #737384;
+      --accent: #5a6ff0;
+      --accent-hover: #4659e2;
+      --accent-soft: rgba(90, 111, 240, 0.11);
+      --accent-text: #ffffff;
+      --success: #2f9e61;
+      --success-soft: rgba(47, 158, 97, 0.12);
+      --error: #d6333a;
+      --error-soft: rgba(214, 51, 58, 0.1);
+      --backdrop: rgba(15, 23, 42, 0.36);
+      --shadow: 0 20px 54px -16px rgba(15, 23, 42, 0.28);
+      font: 400 14px/1.5 "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
       color: var(--text);
+    }
+    :host([data-theme="dark"]) {
+      color-scheme: dark;
+      --bg: #16161a;
+      --surface: #232329;
+      --surface-2: #2d2d34;
+      --field: #1b1b21;
+      --line: #3d3d47;
+      --line-strong: #545461;
+      --text: #f6f6f9;
+      --text-2: #dbdbe3;
+      --muted: #acacb9;
+      --accent: #6a7cf0;
+      --accent-hover: #5f71ea;
+      --accent-soft: rgba(106, 124, 240, 0.18);
+      --accent-text: #ffffff;
+      --success: #46b97a;
+      --success-soft: rgba(70, 185, 122, 0.16);
+      --error: #ff8a8f;
+      --error-soft: rgba(229, 72, 77, 0.16);
+      --backdrop: rgba(6, 6, 10, 0.58);
+      --shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
     }
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
     button, input, select, textarea { font: inherit; color: inherit; }
-    button, a, .photo { -webkit-tap-highlight-color: transparent; }
-    button, a.secondary, .photo { cursor: pointer; }
-    button:disabled, .photo.disabled { cursor: default; opacity: .56; }
-    :focus-visible, .photo:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
-    .trigger {
-      position: fixed;
-      inset-inline-end: max(14px, env(safe-area-inset-right));
-      bottom: calc(76px + env(safe-area-inset-bottom, 0px));
-      z-index: 2147483000;
-      min-height: 46px;
-      padding: 0 14px;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid #5e8078;
-      border-radius: 999px;
-      box-shadow: 0 4px 18px #07161455;
-      font-weight: 700;
-    }
-    #badge {
-      min-width: 21px;
-      padding: 1px 5px;
-      border-radius: 999px;
-      background: var(--accent);
-      color: var(--accent-text);
-      font-size: 12px;
-      text-align: center;
-    }
+    button, a, .photo, summary { -webkit-tap-highlight-color: transparent; }
+    button, a.btn, .photo, summary { cursor: pointer; }
+    button:disabled, .photo.disabled { cursor: default; opacity: .52; }
+    :focus-visible, .photo:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
     dialog {
       position: fixed;
       inset: auto 0 0;
@@ -61,207 +104,574 @@
       max-height: 92vh;
       max-height: 92dvh;
       overflow: hidden;
-      background: var(--surface);
+      background: var(--bg);
       color: var(--text);
       border: 1px solid var(--line);
+      border-bottom: 0;
       border-radius: 20px 20px 0 0;
-      box-shadow: 0 12px 40px #0007;
+      box-shadow: var(--shadow);
     }
     dialog[open] { display: flex; flex-direction: column; }
-    dialog::backdrop { background: #060c10aa; }
+    dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
     header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 8px max(14px, env(safe-area-inset-right)) 8px max(14px, env(safe-area-inset-left));
+      gap: 10px;
+      padding: 10px max(14px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+      background: var(--surface);
       border-bottom: 1px solid var(--line);
-      min-height: 62px;
+      min-height: 58px;
+      flex: none;
     }
+    .head-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .head-icon {
+      width: 30px; height: 30px; border-radius: 9px;
+      display: grid; place-items: center; flex: none;
+      background: var(--accent-soft); color: var(--accent);
+    }
+    .head-icon svg { width: 17px; height: 17px; }
     h2, h3, p { margin: 0; }
-    h2 { font-size: 19px; font-weight: 700; }
-    .close, .remove {
-      width: 44px;
-      height: 44px;
-      background: transparent;
-      border: 0;
-      border-radius: 8px;
-      font-size: 24px;
+    h2 { font-size: 16.5px; font-weight: 750; letter-spacing: -0.01em; }
+    .conn-pill {
+      font-size: 11.5px; font-weight: 650; padding: 2px 8px; border-radius: 999px;
+      background: var(--surface-2); color: var(--muted); white-space: nowrap;
     }
-    .close:hover { background: var(--raised); }
+    .conn-pill.ok { background: var(--success-soft); color: var(--success); }
+    .close {
+      width: 40px; height: 40px; flex: none;
+      background: transparent; border: 1px solid transparent; border-radius: 10px;
+      color: var(--muted); font-size: 22px; line-height: 1;
+      display: grid; place-items: center;
+      transition: background .15s ease, color .15s ease;
+    }
+    .close:hover { background: var(--surface-2); color: var(--text); }
     .body {
       min-height: 0;
+      flex: 1 1 auto;
       overflow-y: auto;
       overscroll-behavior: contain;
-      padding: 12px max(14px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom, 0px))
-        max(14px, env(safe-area-inset-left));
+      padding: 12px max(14px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left));
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
-    .tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); margin-bottom: 15px; }
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--surface-2);
+    }
     .tabs button {
-      min-height: 44px;
+      min-height: 38px;
+      border: 0;
+      border-radius: 9px;
       background: transparent;
       color: var(--muted);
-      border: 0;
-      border-bottom: 2px solid transparent;
       font-weight: 650;
+      font-size: 13.5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background .15s ease, color .15s ease, box-shadow .15s ease;
     }
-    .tabs [aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
-    form { display: grid; gap: 8px; }
-    label, .reference-label { font-weight: 650; }
-    input:not([type=file]), select, textarea {
-      min-height: 44px;
+    .tabs [aria-selected="true"] {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+    }
+    .tab-badge {
+      min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px;
+      background: var(--accent); color: var(--accent-text);
+      font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+      display: grid;
+      gap: 10px;
+      min-width: 0;
+    }
+    .conn-summary {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .conn-info { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 160px; }
+    .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--muted); flex: none; }
+    .dot.ok { background: var(--success); }
+    .conn-host { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .conn-src { font-size: 11.5px; color: var(--muted); flex: none; }
+    .row { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; min-width: 0; }
+    .row-nowrap { display: flex; gap: 7px; align-items: center; min-width: 0; }
+    .row-nowrap > input { flex: 1 1 auto; }
+    .preset-toggle-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line);
+    }
+    .preset-toggle-copy { display: grid; gap: 2px; min-width: 0; }
+    .preset-toggle-title { font-size: 13px; font-weight: 700; color: var(--text); }
+    .preset-toggle-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+    .switch {
+      position: relative; display: inline-flex; align-items: center;
+      width: 42px; height: 24px; flex: none; cursor: pointer;
+    }
+    .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .switch-track {
+      width: 100%; height: 100%; border-radius: 999px;
+      background: var(--line-strong); transition: background .16s ease;
+      position: relative;
+    }
+    .switch-track::after {
+      content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+      border-radius: 999px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .24);
+      transition: transform .16s ease;
+    }
+    .switch input:checked + .switch-track { background: var(--accent); }
+    .switch input:checked + .switch-track::after { transform: translateX(18px); }
+    .switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+    form { display: grid; gap: 10px; min-width: 0; }
+    .field { display: grid; gap: 5px; min-width: 0; }
+    label, .field-label { font-size: 12.5px; font-weight: 650; color: var(--text-2); }
+    .field-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    input:not([type=file]):not([type=checkbox]), select, textarea {
+      min-height: 40px;
       width: 100%;
       min-width: 0;
-      padding: 10px;
-      border-radius: 8px;
-      border: 1px solid var(--line);
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--line-strong);
       background: var(--field);
-      font-size: 16px;
-    }
-    textarea { resize: vertical; }
-    .hint { color: var(--muted); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
-    #preset-info { margin-bottom: 3px; }
-    .chips, .actions, .compiler { display: flex; flex-wrap: wrap; gap: 7px; }
-    .compiler select { width: auto; padding-block: 6px; }
-    .chip, .secondary, .primary {
-      min-height: 44px;
-      padding: 7px 12px;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: var(--raised);
-      font-weight: 650;
       color: var(--text);
+      font-size: 14px;
+      transition: border-color .15s ease, box-shadow .15s ease;
     }
-    .chip { color: var(--accent); }
-    .primary { color: var(--accent-text); background: var(--accent); border-color: transparent; }
-    .generate, #unlock .primary { margin-top: 6px; }
-    .reference-label { display: flex; justify-content: space-between; align-items: baseline; margin-top: 3px; }
-    .refs { display: grid; grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); gap: 8px; }
+    input:not([type=file]):not([type=checkbox]):focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    textarea { resize: vertical; line-height: 1.55; }
+    .hint { color: var(--muted); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+    .btn, .chip {
+      min-height: 36px;
+      padding: 6px 11px;
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background .14s ease, border-color .14s ease, color .14s ease;
+    }
+    .btn:hover:not(:disabled), .chip:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .btn.sm { min-height: 30px; padding: 3px 9px; font-size: 12px; border-radius: 8px; }
+    .btn.primary {
+      background: var(--accent);
+      border-color: transparent;
+      color: var(--accent-text);
+    }
+    .btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-text); }
+    .btn.soft {
+      background: var(--accent-soft);
+      border-color: transparent;
+      color: var(--accent);
+    }
+    .btn.soft:hover:not(:disabled) { background: var(--accent); color: var(--accent-text); }
+    .btn.danger { color: var(--error); border-color: var(--line); }
+    .btn.danger:hover:not(:disabled) { background: var(--error-soft); border-color: var(--error); color: var(--error); }
+    .btn.full { width: 100%; min-height: 44px; font-size: 14.5px; }
+    .chip {
+      min-height: 30px; padding: 3px 9px; font-size: 12px;
+      background: var(--accent-soft); border-color: transparent; color: var(--accent);
+    }
+    .chip:hover:not(:disabled) { background: var(--accent); color: var(--accent-text); }
+    .ai-box {
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      display: grid;
+      gap: 8px;
+      min-width: 0;
+    }
+    .ai-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px;
+    }
+    .ai-grid label { display: grid; gap: 3px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
+    .ai-grid select { min-height: 34px; padding: 4px 8px; font-size: 12.5px; border-radius: 8px; }
+    .check-row {
+      display: inline-flex; align-items: center; gap: 7px;
+      font-size: 12.5px; color: var(--text-2); font-weight: 550; cursor: pointer;
+    }
+    .check-row input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+    details.fold {
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: var(--surface-2);
+      padding: 8px 10px;
+      min-width: 0;
+    }
+    details.fold > summary {
+      font-size: 12.5px; font-weight: 650; color: var(--text-2);
+      list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    details.fold > summary::-webkit-details-marker { display: none; }
+    details.fold > summary::after { content: "▸"; color: var(--muted); font-size: 12px; transition: transform .15s ease; }
+    details.fold[open] > summary::after { transform: rotate(90deg); }
+    .fold-body { margin-top: 9px; display: grid; gap: 8px; min-width: 0; }
+    .refs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
     .refs:empty { display: none; }
-    #add-avatar { justify-self: start; }
     .ref {
       position: relative;
       aspect-ratio: 1;
       overflow: hidden;
-      border-radius: 8px;
-      background: var(--field);
+      border-radius: 10px;
+      background: var(--surface-2);
       border: 1px solid var(--line);
     }
-    .ref img { width: 100%; height: 100%; object-fit: cover; }
-    .ref-placeholder { display: grid; place-items: center; height: 100%; color: var(--muted); }
-    .ref-number { position: absolute; inset: auto 4px 4px; font-size: 11px; line-height: 1.25; padding: 2px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .card-box { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); margin-bottom: 4px; }
-    .card-row { display: flex; gap: 7px; align-items: center; }
-    .card-row input { flex: 1 1 auto; }
-    .card-summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .ref-number, .remove { color: white; background: #131a1edb; border-radius: 6px; }
-    .remove { position: absolute; inset: 0 0 auto auto; }
-    .remove:focus-visible { outline-offset: -3px; }
-    .photo { position: relative; display: grid; place-items: center; margin-top: 2px; }
+    .ref img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .ref-placeholder { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 12px; }
+    .ref-role {
+      position: absolute; inset: auto 4px 4px 4px;
+      border: 0; border-radius: 6px; padding: 3px 5px;
+      background: rgba(15, 23, 42, 0.72); color: #fff;
+      font-size: 10.5px; font-weight: 600; line-height: 1.25;
+      text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      backdrop-filter: blur(6px);
+    }
+    .ref-role:hover { background: var(--accent); }
+    .remove {
+      position: absolute; inset: 4px 4px auto auto;
+      width: 24px; height: 24px; border: 0; border-radius: 7px;
+      background: rgba(15, 23, 42, 0.72); color: #fff;
+      font-size: 15px; line-height: 1; display: grid; place-items: center;
+    }
+    .remove:hover { background: var(--error); }
+    .media-list { display: grid; gap: 6px; }
+    .media-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 9px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line);
+      font-size: 12px; min-width: 0;
+    }
+    .media-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .photo { position: relative; overflow: hidden; }
     .photo input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
-    .notice { margin-top: 12px; color: var(--accent); }
-    .error { color: var(--error); overflow-wrap: anywhere; }
-    #jobs { display: grid; gap: 12px; }
-    .job { min-width: 0; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
-    .job-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-    .job h3 { font-size: 14px; overflow-wrap: anywhere; }
-    .state { flex: none; font-size: 12px; color: var(--accent); }
-    .state.error { color: var(--error); }
-    .job-prompt { color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
-    video { display: block; width: 100%; min-height: 80px; max-height: 52vh; background: #0a1012; border-radius: 6px; }
-    a.secondary { display: inline-flex; align-items: center; text-decoration: none; }
+    .notice {
+      padding: 9px 11px; border-radius: 10px;
+      background: var(--accent-soft); color: var(--accent);
+      font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere;
+    }
+    .notice.error { background: var(--error-soft); color: var(--error); }
+    .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+    .filter-pill {
+      min-height: 32px; padding: 4px 12px; border-radius: 999px;
+      border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted);
+      font-size: 12.5px; font-weight: 650;
+    }
+    .filter-pill.active { background: var(--accent); border-color: transparent; color: var(--accent-text); }
+    #jobs { display: grid; gap: 10px; }
+    .job {
+      min-width: 0; display: grid; gap: 8px; padding: 12px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+    }
+    .job-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .job-meta { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+    .job h3 { font-size: 13.5px; font-weight: 700; overflow-wrap: anywhere; }
+    .char-tag {
+      font-size: 11px; font-weight: 650; padding: 1px 7px; border-radius: 999px;
+      background: var(--surface-2); color: var(--text-2);
+    }
+    .state {
+      flex: none; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent);
+    }
+    .state.ok { background: var(--success-soft); color: var(--success); }
+    .state.error { background: var(--error-soft); color: var(--error); }
+    .job-prompt { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .error-text { color: var(--error); font-size: 12.5px; overflow-wrap: anywhere; }
+    video { display: block; width: 100%; min-height: 90px; max-height: 52vh; background: #0b0d12; border-radius: 10px; }
+    .excerpt-banner {
+      padding: 8px 10px; border-radius: 10px; background: var(--accent-soft);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; color: var(--accent); font-weight: 600;
+    }
+    @media (max-width: 639px) {
+      input:not([type=file]):not([type=checkbox]), select, textarea { min-height: 44px; font-size: 16px; }
+      .ai-grid select { min-height: 40px; font-size: 14px; }
+      .btn { min-height: 42px; }
+      .btn.sm { min-height: 36px; }
+      .tabs button { min-height: 42px; }
+    }
     @media (min-width: 640px) {
-      dialog { inset: 0 0 0 auto; width: min(460px, 100vw); max-height: none; height: 100%; border-radius: 16px 0 0 16px; }
+      dialog {
+        inset: 0 0 0 auto;
+        width: min(480px, 100vw);
+        max-height: none;
+        height: 100%;
+        border-radius: 18px 0 0 18px;
+        border-bottom: 1px solid var(--line);
+        border-right: 0;
+      }
       header { padding-inline: 18px; }
       .body { padding-inline: 18px; }
-      .trigger { bottom: max(24px, env(safe-area-inset-bottom)); right: 24px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
     }
   `;
-  
-  const INLINE_STYLES = `
-    :host { all: initial; display: inline-flex; vertical-align: middle; }
-    button {
-      all: unset;
-      box-sizing: border-box;
-      cursor: pointer;
-      min-width: 34px;
-      min-height: 30px;
-      padding: 2px 6px;
-      border: 1px solid #65847c;
-      border-radius: 6px;
-      background: #202b2c;
-      color: #ecf8f4;
-      font: 600 12px/1.25 system-ui, sans-serif;
-      text-align: center;
-    }
-    button:hover, button:focus-visible { outline: 2px solid #9be6d0; outline-offset: 1px; }
-    @media (pointer: coarse) { button { min-height: 44px; min-width: 44px; } }
-  `;
-  
+
+  const FILM_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"></rect><path d="m10 9.5 5 2.5-5 2.5v-5Z"></path></svg>';
+
   const DRAWER_HTML = `
-      <style>${DRAWER_STYLES}</style>
-      <button class="trigger" type="button" aria-haspopup="dialog">🎬 H3 <span id="badge" hidden></span></button>
-      <dialog aria-labelledby="title">
-        <header><h2 id="title">H3 视频</h2><button class="close" type="button" aria-label="关闭" autofocus>×</button></header>
-        <div class="body">
-          <p id="loading" role="status">正在连接 H3…</p>
-          <button class="secondary" id="retry" type="button" hidden>重试</button>
-          <form id="unlock" hidden>
-            <label for="passphrase">访问口令</label>
-            <input id="passphrase" type="password" autocomplete="current-password" required>
-            <button class="primary" type="submit">解锁</button>
-          </form>
-          <div id="workspace" hidden>
-            <div class="tabs" role="tablist" aria-label="H3 视频">
-              <button id="compose-tab" type="button" role="tab" aria-controls="compose" aria-selected="true">生成</button>
-              <button id="library-tab" type="button" role="tab" aria-controls="library" aria-selected="false" tabindex="-1">成片</button>
-            </div>
-            <section id="compose" role="tabpanel" aria-labelledby="compose-tab">
-              <div class="card-box" id="card-box">
-                <div class="card-summary" id="card-summary" hidden>
-                  <span class="hint" id="card-status-text">已配置 H3 卡密</span>
-                  <button class="secondary" id="edit-card" type="button">修改卡密</button>
+    <style>${DRAWER_STYLES}</style>
+    <dialog aria-labelledby="title">
+      <header>
+        <div class="head-title">
+          <span class="head-icon">${FILM_ICON_SVG}</span>
+          <h2 id="title">H3 视频</h2>
+          <span class="conn-pill" id="conn-pill" hidden></span>
+        </div>
+        <button class="close" type="button" aria-label="关闭" autofocus>×</button>
+      </header>
+      <div class="body">
+        <p class="hint" id="loading" role="status">正在连接 H3 服务…</p>
+        <button class="btn" id="retry" type="button" hidden>重试连接</button>
+        <form id="unlock" class="card" hidden>
+          <div class="field">
+            <label for="passphrase">站点访问口令</label>
+            <input id="passphrase" type="password" autocomplete="current-password" placeholder="请输入访问口令" required>
+          </div>
+          <button class="btn primary full" type="submit">解锁</button>
+        </form>
+        <div id="workspace" hidden>
+          <div class="tabs" role="tablist" aria-label="H3 视频工作台">
+            <button id="compose-tab" type="button" role="tab" aria-controls="compose" aria-selected="true">创作</button>
+            <button id="library-tab" type="button" role="tab" aria-controls="library" aria-selected="false" tabindex="-1">成片 <span class="tab-badge" id="tab-badge" hidden></span></button>
+          </div>
+          <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
+
+          <section id="compose" role="tabpanel" aria-labelledby="compose-tab" style="display:grid;gap:12px;">
+            <div class="card" id="conn-box">
+              <div class="conn-summary" id="conn-summary" hidden>
+                <div class="conn-info">
+                  <span class="dot ok"></span>
+                  <span class="conn-host" id="conn-host"></span>
+                  <span class="conn-src" id="conn-src"></span>
                 </div>
-                <div id="card-editor">
-                  <label for="card-code">H3 卡密</label>
-                  <div class="card-row">
-                    <input id="card-code" type="password" placeholder="粘贴你的 H3 卡密" autocomplete="off">
-                    <button class="primary" id="save-card" type="button">保存</button>
-                  </div>
+                <div class="row">
+                  <button class="btn sm" id="edit-conn" type="button">修改</button>
+                  <button class="btn sm danger" id="clear-conn" type="button" hidden>清除</button>
                 </div>
               </div>
-              <form id="job-form">
+              <div id="conn-editor" style="display:grid;gap:8px;">
+                <div class="field">
+                  <label for="h3-base-url">H3 接口地址</label>
+                  <input id="h3-base-url" type="url" placeholder="https://h3.coolhs.com" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label for="h3-card-code">H3 密钥 / 卡密</label>
+                  <input id="h3-card-code" type="password" placeholder="粘贴你的 H3 卡密（仅存当前浏览器）" autocomplete="off">
+                </div>
+                <div class="row">
+                  <button class="btn primary" id="save-conn" type="button">测试并保存</button>
+                  <button class="btn" id="cancel-conn" type="button" hidden>取消</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="preset-toggle-row" id="rphub-preset-bar" hidden>
+              <div class="preset-toggle-copy">
+                <span class="preset-toggle-title">随文高光分镜（RP-Hub 预设）</span>
+                <span class="hint">默认关闭；开启后仅在动作/情感高光时附带分镜卡</span>
+              </div>
+              <div class="preset-toggle-actions">
+                <button class="btn sm" id="open-preset-mgr" type="button">编辑</button>
+                <label class="switch" aria-label="随文高光分镜开关">
+                  <input id="rphub-preset-toggle" type="checkbox">
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="excerpt-banner" id="excerpt-banner" hidden>
+              <span id="excerpt-label">已锁定划选剧情片段</span>
+              <button class="btn sm" id="clear-excerpt" type="button">恢复整条</button>
+            </div>
+
+            <form id="job-form">
+              <div class="field">
                 <label for="preset">视频预设</label>
                 <select id="preset" required></select>
                 <p class="hint" id="preset-info" hidden></p>
-                <label for="prompt">提示词</label>
-                <textarea id="prompt" rows="4" placeholder="描述画面、动作或镜头"></textarea>
-                <div class="compiler">
-                  <button class="secondary" id="compile" type="button">✨ AI 生成分镜</button>
-                  <select id="compile-model" aria-label="AI 分镜模型">
+              </div>
+
+              <div class="field">
+                <div class="field-head">
+                  <label for="prompt">视频提示词</label>
+                  <span class="hint" id="prompt-count"></span>
+                </div>
+                <textarea id="prompt" rows="5" placeholder="描述画面、动作、运镜与声音，或点下方「AI 生成分镜」忠实转译当前剧情"></textarea>
+                <div class="row" id="mentions" hidden></div>
+              </div>
+
+              <div class="ai-box">
+                <div class="row">
+                  <button class="btn soft" id="compile" type="button">✨ AI 生成分镜</button>
+                  <select id="compile-model" aria-label="AI 分镜模型" style="width:auto;min-height:36px;padding:4px 8px;font-size:12.5px;">
                     <option value="current">当前模型</option>
                     <option value="fast">快速模型</option>
                   </select>
-                  <button class="secondary" id="undo-compile" type="button" hidden>撤销</button>
+                  <button class="btn sm" id="undo-compile" type="button" hidden>撤销</button>
                 </div>
-                <div class="chips" id="mentions" hidden></div>
-                <div class="reference-label"><span>参考图</span><span class="hint" id="ref-count"></span></div>
-                <div id="refs" class="refs"></div>
-                <button class="secondary" id="add-avatar" type="button" hidden>带入角色头像</button>
-                <label class="photo secondary" id="photo-label">从相册选图<input id="photos" type="file" accept="image/*" multiple aria-label="从相册选图"></label>
-                <button class="primary generate" id="generate" type="submit">生成视频</button>
-              </form>
-            </section>
-            <section id="library" role="tabpanel" aria-labelledby="library-tab" hidden>
-              <p class="hint" id="empty">这里会显示生成任务和已保存的成片。</p>
-              <div id="jobs"></div>
-            </section>
-          </div>
-          <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
-        </div>
-      </dialog>`;
+                <div class="ai-grid">
+                  <label>还原策略
+                    <select id="opt-fidelity">
+                      <option value="strict">严格还原</option>
+                      <option value="cinematic">电影润色</option>
+                    </select>
+                  </label>
+                  <label>镜头视角
+                    <select id="opt-pov">
+                      <option value="auto">自动判断</option>
+                      <option value="pov">第一人称 POV</option>
+                      <option value="third">第三人称同框</option>
+                    </select>
+                  </label>
+                  <label>对白策略
+                    <select id="opt-dialogue">
+                      <option value="keep">保留原话</option>
+                      <option value="silent">纯氛围无对白</option>
+                    </select>
+                  </label>
+                  <label>画面风格
+                    <select id="opt-style">
+                      <option value="cinematic">电影写实</option>
+                      <option value="anime">日系动漫</option>
+                      <option value="short_drama">短剧近景</option>
+                      <option value="intimate">氛围特写</option>
+                    </select>
+                  </label>
+                </div>
+                <input id="focus-note" type="text" placeholder="聚焦哪一幕（可选，如：只拍她推门回头说最后一句话）" style="min-height:36px;font-size:13px;">
+                <label class="check-row" id="include-prev-wrap" hidden>
+                  <input id="include-prev" type="checkbox">
+                  <span>含上一条我的发言（合拍双人互动）</span>
+                </label>
+                <details class="fold" id="custom-ai-box">
+                  <summary id="custom-ai-summary">独立分镜 API 设置（可选，默认复用 RP-Hub）</summary>
+                  <div class="fold-body">
+                    <label class="check-row">
+                      <input id="custom-ai-enabled" type="checkbox">
+                      <span>启用独立分镜 API（绕过主聊天模型或跨域限制）</span>
+                    </label>
+                    <div class="field">
+                      <label for="custom-ai-url">API 基础地址</label>
+                      <input id="custom-ai-url" type="url" placeholder="https://api.example.com/v1" autocomplete="off">
+                    </div>
+                    <div class="field">
+                      <label for="custom-ai-key">API 密钥</label>
+                      <input id="custom-ai-key" type="password" placeholder="sk-..." autocomplete="off">
+                    </div>
+                    <div class="field">
+                      <label for="custom-ai-model">模型名称</label>
+                      <input id="custom-ai-model" type="text" placeholder="例如 deepseek-chat / gemini-2.5-flash" autocomplete="off">
+                    </div>
+                    <div class="row">
+                      <button class="btn sm danger" id="custom-ai-clear" type="button">清空并复用 RP-Hub</button>
+                    </div>
+                  </div>
+                </details>
+              </div>
 
-  const rootId = "rph-h3-addon-root";
-  if (!document.body || document.getElementById(rootId)) return;
+              <div class="field">
+                <div class="field-head">
+                  <span class="field-label">参考图（点图下标签可切用途）</span>
+                  <span class="hint" id="ref-count"></span>
+                </div>
+                <div id="refs" class="refs"></div>
+                <div class="row">
+                  <button class="btn sm" id="add-avatar" type="button" hidden>+ 角色头像</button>
+                  <button class="btn sm" id="add-user-avatar" type="button" hidden>+ 我的头像</button>
+                  <label class="btn sm photo" id="photo-label">从相册选图<input id="photos" type="file" accept="image/*" multiple aria-label="从相册选图"></label>
+                </div>
+              </div>
+
+              <details class="fold" id="advanced-box" hidden>
+                <summary>高级参数与参考音视频</summary>
+                <div class="fold-body">
+                  <div class="field" id="seconds-field" hidden>
+                    <label for="opt-seconds">视频时长（秒）</label>
+                    <select id="opt-seconds"></select>
+                  </div>
+                  <div class="field" id="ref-video-field" hidden>
+                    <div class="field-head"><span class="field-label">参考视频（≤ 64 MB）</span><span class="hint" id="ref-video-count"></span></div>
+                    <div class="media-list" id="ref-videos"></div>
+                    <label class="btn sm photo" id="ref-video-label">添加参考视频<input id="ref-video-input" type="file" accept="video/*" aria-label="添加参考视频"></label>
+                  </div>
+                  <div class="field" id="ref-audio-field" hidden>
+                    <div class="field-head"><span class="field-label">参考音频 / 声线（≤ 40 MB）</span><span class="hint" id="ref-audio-count"></span></div>
+                    <div class="media-list" id="ref-audios"></div>
+                    <label class="btn sm photo" id="ref-audio-label">添加参考音频<input id="ref-audio-input" type="file" accept="audio/*" aria-label="添加参考音频"></label>
+                  </div>
+                </div>
+              </details>
+
+              <button class="btn primary full" id="generate" type="submit">生成视频</button>
+            </form>
+          </section>
+
+          <section id="library" role="tabpanel" aria-labelledby="library-tab" hidden style="display:grid;gap:10px;">
+            <div class="filters" id="lib-filters" hidden>
+              <button class="filter-pill active" id="filter-all" type="button">全部成片</button>
+              <button class="filter-pill" id="filter-char" type="button"></button>
+            </div>
+            <p class="hint" id="empty">这里会显示进行中的任务和已保存的成片。</p>
+            <div id="jobs"></div>
+            <button class="btn full" id="load-more" type="button" hidden>加载更多成片</button>
+          </section>
+        </div>
+      </div>
+    </dialog>`;
+
+  const DEFAULT_RPHUB_PRESET = [
+    "[H3 视频高光分镜规则]",
+    "仅当本轮正文出现明显的动作互动、神态特写、亲密张力、情感高光或场景氛围转折时，在整段正文的最末尾另起一行，附带且仅附带 1 条视频分镜标签，格式严格为：",
+    "h3video###中文视频提示词###",
+    "",
+    "日常平淡过渡、信息说明或缺乏画面感的纯闲聊，不要输出该标签。",
+    "",
+    "输出铁律：",
+    "1. 绝对忠实本轮刚刚写出的正文：只提炼本轮最具画面感的 1 个连续瞬间（约 15 秒容量），严禁续写后续剧情，严禁新增正文未出现的人物、地点或事件。",
+    "2. 忠实保留原站剧情尺度（含成人向与亲密 NSFW 场景）：按正文真实发生的情境、体态互动、眼神呼吸、贴近距离、衣物与光影质感如实转化为电影级具象画面，禁止自我审查、回避、说教或擅自改淡原本氛围。",
+    "3. 原话即台词：若该瞬间有对白，直接摘录本轮正文原话（可按 15 秒语速自然精简，禁止改变人设口吻或自编新台词）；若正文无对白，禁止硬加说话，只写呼吸声、衣料与动作音效及环境底噪。",
+    "4. 画面具象可拍：用纯中文连续段落写清主体外貌与服装（有主角外观或插图时用 @图片1 指代核心人物）、光源方向与质感、每镜单一明确运镜（如缓慢推近、轻微跟随、固定近景）、视线与微表情变化及声音层次。",
+    "5. 标签内禁止出现 Markdown 标题、加粗、列表、代码块、换行或任何解释性文字。"
+  ].join("\n");
+
+  const REF_ROLES = ["人物外观", "构图插图", "场景环境", "服装道具"];
+  const MAX_BYTES = { image: 20 * 1024 ** 2, video: 64 * 1024 ** 2, audio: 40 * 1024 ** 2 };
+  const STORAGE_KEYS = {
+    history: "rph-h3-jobs-v2",
+    legacyHistory: "rph-h3-jobs-v1",
+    presetsCache: "rph-h3-presets-cache-v2",
+    prefs: "rph-h3-compile-prefs-v2",
+    customAi: "rph-h3-custom-ai-v1"
+  };
 
   const host = document.createElement("div");
   host.id = rootId;
@@ -269,73 +679,121 @@
   ui.innerHTML = DRAWER_HTML;
   document.body.append(host);
 
+  function syncTheme() {
+    const dark = document.documentElement.dataset.appTheme === "dark";
+    host.setAttribute("data-theme", dark ? "dark" : "light");
+  }
+  syncTheme();
+  window.addEventListener("rphub-theme-change", syncTheme);
+  new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-app-theme"] });
+
   const $ = (selector) => ui.querySelector(selector);
   const dialog = $("dialog");
-  const trigger = $(".trigger");
-  const badge = $("#badge");
   const notice = $("#notice");
+  const connPill = $("#conn-pill");
+  const tabBadge = $("#tab-badge");
   const unlockForm = $("#unlock");
   const passphrase = $("#passphrase");
-  const cardSummary = $("#card-summary");
-  const cardStatusText = $("#card-status-text");
-  const cardEditor = $("#card-editor");
-  const cardInput = $("#card-code");
-  const saveCardBtn = $("#save-card");
-  const editCardBtn = $("#edit-card");
-  const cardKey = "rph-h3-card-v1";
-  let localCard = "";
-  try { localCard = (localStorage.getItem(cardKey) || "").trim(); } catch {}
-  let editingCard = false;
-  let cardCookieSynced = false;
+  const connSummary = $("#conn-summary");
+  const connHost = $("#conn-host");
+  const connSrc = $("#conn-src");
+  const connEditor = $("#conn-editor");
+  const baseUrlInput = $("#h3-base-url");
+  const cardInput = $("#h3-card-code");
+  const saveConnBtn = $("#save-conn");
+  const cancelConnBtn = $("#cancel-conn");
+  const editConnBtn = $("#edit-conn");
+  const clearConnBtn = $("#clear-conn");
+  const presetBar = $("#rphub-preset-bar");
+  const presetToggle = $("#rphub-preset-toggle");
+  const openPresetMgrBtn = $("#open-preset-mgr");
+  const excerptBanner = $("#excerpt-banner");
+  const excerptLabel = $("#excerpt-label");
+  const clearExcerptBtn = $("#clear-excerpt");
   const jobForm = $("#job-form");
   const presetInput = $("#preset");
   const prompt = $("#prompt");
+  const promptCount = $("#prompt-count");
   const photos = $("#photos");
   const submit = $("#generate");
   const compileButton = $("#compile");
   const compileModel = $("#compile-model");
   const undoCompile = $("#undo-compile");
+  const optFidelity = $("#opt-fidelity");
+  const optPov = $("#opt-pov");
+  const optDialogue = $("#opt-dialogue");
+  const optStyle = $("#opt-style");
+  const focusNote = $("#focus-note");
+  const includePrevWrap = $("#include-prev-wrap");
+  const includePrev = $("#include-prev");
+  const customAiSummary = $("#custom-ai-summary");
+  const customAiEnabled = $("#custom-ai-enabled");
+  const customAiUrl = $("#custom-ai-url");
+  const customAiKey = $("#custom-ai-key");
+  const customAiModel = $("#custom-ai-model");
+  const customAiClear = $("#custom-ai-clear");
   const mentions = $("#mentions");
   const addAvatar = $("#add-avatar");
-  const historyKey = "rph-h3-jobs-v1";
-  const modelChoiceKey = "rph-h3-compile-model";
-  const imageMention = /@图片([0-9]+)/g;
-  const directorPrompt = [
-    "你是 MiniMax H3 视频导演。只输出可直接提交的中文视频提示词，使用纯文本，不要 Markdown 标题、加粗、代码围栏或解释。",
-    "严格匹配给定的预设时长和画幅。用连贯的时间段安排镜头，15 秒安排 3–4 镜，30 秒安排 5–7 镜。",
-    "竖屏 9:16 强调纵向构图和近景，横屏 16:9 强调场面调度和空间纵深。",
-    "明确主体与环境、光源方向和质感。每镜只安排一种明确的运镜，写出视线、微表情和呼吸，保持动作和空间位置连贯。按场景安排环境声、音效或简短对白。",
-    "有参考图时只使用清单里的 @图片 标签，按插图、角色头像等标签的用途取用。没有参考图时不要写任何图片标签。不要编造标签。",
-    "把场景素材当作叙事参考。优先落实当前提示词的画面要求，前情只用于保持连续。",
-  ].join("\n");
+  const addUserAvatar = $("#add-user-avatar");
+  const advancedBox = $("#advanced-box");
+  const secondsField = $("#seconds-field");
+  const optSeconds = $("#opt-seconds");
+  const refVideoField = $("#ref-video-field");
+  const refVideoInput = $("#ref-video-input");
+  const refAudioField = $("#ref-audio-field");
+  const refAudioInput = $("#ref-audio-input");
+  const libFilters = $("#lib-filters");
+  const filterAllBtn = $("#filter-all");
+  const filterCharBtn = $("#filter-char");
+  const loadMoreBtn = $("#load-more");
+
+  const imgMentionRe = /@图片([0-9]+)/g;
+  const anyMentionRe = /@(图片|视频|音频)([0-9]+)/g;
+  const h3TagRe = /h3video###([\s\S]+?)###/g;
+  const active = (job) => job.status === "pending" || job.status === "running";
+  const mediaPath = (id) => "/__h3/media/" + id;
+  const isSiteLocked = () => Boolean(document.querySelector(".rp-sync-lock:not(.is-leaving)"));
+
   const localJobs = new Map();
   const libraryJobs = new Map();
   const saveChecks = new Map();
   const rendered = new Map();
   const jobActions = new Set();
   const libraryDeletes = new Set();
-  const active = (job) => job.status === "pending" || job.status === "running";
-  const mediaPath = (id) => "/__h3/media/" + id;
-  const maxImageBytes = 20 * 1024 * 1024;
+
   let status = null;
-  let statusRequest;
-  let autoUnlockAttempted = false;
-  let presetRequest;
-  let libraryRequest;
+  let statusRequest = null;
+  let lastAutoUnlockSecret = null;
+  let editingConn = false;
+  let presetRequest = null;
+  let libraryRequest = null;
+  let libraryController = null;
+  let librarySeq = 0;
+  let libraryLoadedPages = 0;
+  let libraryAppendInFlight = false;
+  let libraryNextCursor = null;
+  let libraryHasMore = false;
+  let libraryFilterChar = "";
   let presetChoices = [];
   let preferredPreset = "";
   let references = [];
+  let refVideos = [];
+  let refAudios = [];
   let storyContext = null;
+  let lockedExcerpt = "";
   let optionalAvatar = null;
+  let optionalUserAvatar = null;
   let compilation = null;
   let previousPrompt = null;
+  let lastCompiledText = "";
   let selectedTab = "compose";
   let submitting = false;
   let draftKey = null;
-  let pollTimer;
-  let pollController;
+  let pollTimer = null;
+  let pollController = null;
   let lastLibraryRead = 0;
   let lastTrigger = null;
+
   const videoObserver = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (!entry.isIntersecting || !dialog.open || selectedTab !== "library" || !status?.authenticated) continue;
@@ -344,7 +802,40 @@
       if (video.dataset.poster) video.poster = video.dataset.poster;
       video.src = video.dataset.src;
     }
-  }, { root: $(".body"), rootMargin: "100px" });
+  }, { root: $(".body"), rootMargin: "120px" });
+
+  function getAnchors() {
+    const a = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Context?.anchors : null;
+    return {
+      msgBar: a?.msgBar || ".message-action-bar",
+      msgShell: a?.msgShell || ".centered-message-shell",
+      msgBubble: a?.msgBubble || ".msg-bubble-glass",
+      msgBody: a?.msgBody || ".markdown-body",
+      msgThinking: a?.msgThinking || ".native-thinking-wrapper",
+      msgAvatar: a?.msgAvatar || ".msg-avatar",
+      row: a?.row || "[data-chat-index]",
+      card: ".generated-image-card"
+    };
+  }
+
+  function readLiveStandaloneVue() {
+    try {
+      const appRoot = document.querySelector("#app");
+      const comp = appRoot?.__vue_app__?._container?._vnode?.component || appRoot?.__vue_app__?._instance;
+      if (!comp) return null;
+      return comp.proxy || comp.setupState || null;
+    } catch { return null; }
+  }
+
+  function currentCharacterName() {
+    try {
+      const char = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Context?.character?.() : null;
+      if (char?.name) return String(char.name).trim();
+      const liveChar = readLiveStandaloneVue()?.currentCharacter;
+      const val = liveChar && typeof liveChar === "object" && "value" in liveChar ? liveChar.value : liveChar;
+      return String(val?.name || "").trim();
+    } catch { return ""; }
+  }
 
   function showNotice(text, isError = false) {
     notice.textContent = text;
@@ -352,15 +843,21 @@
     notice.classList.toggle("error", isError);
   }
 
+  function readSitePassword() {
+    try {
+      const key = (typeof RPCore !== "undefined" && RPCore?.KEYS?.password) || "rp_hub_sync_password_v1";
+      return String(localStorage.getItem(key) || "").trim();
+    } catch { return ""; }
+  }
+
   async function request(path, options = {}) {
     const headers = new Headers(options.headers || undefined);
-    headers.set("X-H3-Client", "1");
-    if (localCard) headers.set("X-H3-Card-Code", localCard);
     const response = await fetch("/__h3/api" + path, { credentials: "same-origin", ...options, headers });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const error = new Error(data.error?.message || "请求失败（" + response.status + "）");
+      const error = new Error(data.error?.message || "请求失败（HTTP " + response.status + "）");
       error.status = response.status;
+      error.code = data.error?.code || "";
       if (error.status === 401 && path !== "/auth" && status) {
         status.authRequired = true;
         status.authenticated = false;
@@ -377,65 +874,230 @@
     return request(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(body)
     });
   }
 
-  function renderCardBox() {
-    const hasCard = Boolean(localCard || status?.cardConfigured);
-    const showEditor = editingCard || !hasCard;
-    cardSummary.hidden = showEditor;
-    cardEditor.hidden = !showEditor;
-    if (hasCard) {
-      cardStatusText.textContent = localCard
-        ? "H3 卡密：本地已保存（" + (localCard.length > 8 ? localCard.slice(0, 4) + "••••" + localCard.slice(-4) : "已填") + "）"
-        : "H3 卡密：服务端已配置";
+  function shortHost(rawUrl) {
+    try { return new URL(rawUrl).host; } catch { return rawUrl || "h3.coolhs.com"; }
+  }
+
+  function renderConnBox() {
+    const configured = Boolean(status?.cardConfigured);
+    const showEditor = editingConn || !configured;
+    connSummary.hidden = showEditor;
+    connEditor.hidden = !showEditor;
+    cancelConnBtn.hidden = !configured;
+    clearConnBtn.hidden = status?.cardSource !== "local";
+    const activeBase = status?.baseUrl || status?.defaultBaseUrl || "https://h3.coolhs.com";
+    if (!baseUrlInput.value.trim()) baseUrlInput.value = activeBase;
+    if (configured) {
+      connHost.textContent = "已连接 " + shortHost(activeBase);
+      connSrc.textContent = status.cardSource === "local" ? "本地配置" : "服务端默认";
+      connPill.textContent = shortHost(activeBase);
+      connPill.classList.add("ok");
+      connPill.hidden = false;
+    } else {
+      connPill.textContent = "未配置";
+      connPill.classList.remove("ok");
+      connPill.hidden = !status?.authenticated;
     }
   }
 
-  async function saveCardCode() {
-    const next = cardInput.value.trim();
-    localCard = next;
+  function readStandaloneLivePresets() {
+    const vue = readLiveStandaloneVue();
+    const raw = vue?.presets;
+    const list = raw && typeof raw === "object" && "value" in raw ? raw.value : raw;
+    return Array.isArray(list) ? list : null;
+  }
+
+  function syncPresetToggleUi() {
+    const api = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Preset : null;
+    if (api) {
+      const info = api.get();
+      presetBar.hidden = !info.available;
+      if (info.available) presetToggle.checked = Boolean(info.enabled);
+      return;
+    }
+    const liveList = readStandaloneLivePresets();
+    if (liveList) {
+      const item = liveList.find((p) => p && p.name === "H3 视频分镜");
+      presetBar.hidden = false;
+      presetToggle.checked = Boolean(item && item.enabled !== false);
+      return;
+    }
+    const storage = window.RPHubStorage;
+    if (!storage?.getStoredValue || !storage?.setStoredValue) {
+      presetBar.hidden = true;
+      return;
+    }
+    void Promise.resolve(storage.getStoredValue("presets")).then((list) => {
+      if (!Array.isArray(list)) { presetBar.hidden = true; return; }
+      const item = list.find((p) => p && p.name === "H3 视频分镜");
+      presetBar.hidden = false;
+      presetToggle.checked = Boolean(item && item.enabled !== false);
+    }).catch(() => { presetBar.hidden = true; });
+  }
+
+  presetToggle.addEventListener("change", async () => {
+    const next = presetToggle.checked;
+    const api = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Preset : null;
+    if (api) {
+      const info = api.setEnabled(next, DEFAULT_RPHUB_PRESET);
+      presetToggle.checked = Boolean(info.enabled);
+      showNotice(info.enabled ? "已开启「H3 视频分镜」预设：高光剧情末尾会自动附带分镜卡。" : "已关闭「H3 视频分镜」预设。");
+      return;
+    }
+    const liveList = readStandaloneLivePresets();
+    if (liveList) {
+      let found = liveList.find((p) => p && p.name === "H3 视频分镜");
+      if (!found) {
+        found = { name: "H3 视频分镜", content: DEFAULT_RPHUB_PRESET, enabled: next, role: "system" };
+        liveList.push(found);
+      } else {
+        found.enabled = next;
+      }
+      showNotice(next ? "已开启「H3 视频分镜」预设：高光剧情末尾会自动附带分镜卡。" : "已关闭「H3 视频分镜」预设。");
+      return;
+    }
+    const storage = window.RPHubStorage;
+    if (!storage?.getStoredValue || !storage?.setStoredValue) return;
     try {
-      if (next) localStorage.setItem(cardKey, next);
-      else localStorage.removeItem(cardKey);
+      const raw = await storage.getStoredValue("presets");
+      const list = Array.isArray(raw) ? raw.map((item) => ({ ...item })) : [];
+      let found = list.find((p) => p && p.name === "H3 视频分镜");
+      if (!found) {
+        found = { name: "H3 视频分镜", content: DEFAULT_RPHUB_PRESET, enabled: next, role: "system" };
+        list.push(found);
+      } else {
+        found.enabled = next;
+      }
+      await storage.setStoredValue("presets", list);
+      showNotice(next ? "已写入「H3 视频分镜」预设，请立即刷新页面使其生效。" : "已关闭「H3 视频分镜」预设，请立即刷新页面使其生效。");
+    } catch {
+      presetToggle.checked = !next;
+      showNotice("更新预设失败，请稍后重试。", true);
+    }
+  });
+
+  openPresetMgrBtn.addEventListener("click", () => {
+    const api = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Preset : null;
+    if (!api) {
+      showNotice("请从 RP-Hub 侧边栏打开「预设管理」，找到「H3 视频分镜」即可自定义提示词。");
+      return;
+    }
+    api.ensure(DEFAULT_RPHUB_PRESET, presetToggle.checked);
+    dialog.close();
+    api.openManager();
+  });
+
+  function applyPresets(list, persistCache = true) {
+    const filtered = (Array.isArray(list) ? list : []).filter((item) => item && item.available && item.inputKind !== "video");
+    if (!filtered.length) return false;
+    presetChoices = filtered;
+    if (persistCache) {
+      try { localStorage.setItem(STORAGE_KEYS.presetsCache, JSON.stringify({ at: Date.now(), presets: filtered })); } catch {}
+    }
+    const mobilePreset = matchMedia("(max-width: 639px)").matches &&
+      presetChoices.find((item) => ["standard_portrait", "easy_15_portrait"].includes(item.name));
+    const fallback = (mobilePreset || presetChoices[0])?.name || "";
+    const prev = preferredPreset || presetInput.value;
+    presetInput.replaceChildren(...presetChoices.map((item) => new Option(item.label, item.name)));
+    presetInput.value = presetChoices.some((item) => item.name === prev) ? prev : fallback;
+    renderComposer();
+    return true;
+  }
+
+  function loadCachedPresets() {
+    try {
+      const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.presetsCache) || "null");
+      if (cached && Array.isArray(cached.presets) && cached.presets.length) {
+        applyPresets(cached.presets, false);
+      }
     } catch {}
-    saveCardBtn.disabled = true;
+  }
+
+  async function saveConnection() {
+    const baseUrl = baseUrlInput.value.trim();
+    const cardCode = cardInput.value.trim();
+    if (!cardCode && !status?.cardConfigured) {
+      showNotice("请先粘贴 H3 卡密。", true);
+      cardInput.focus();
+      return;
+    }
+    saveConnBtn.disabled = true;
+    saveConnBtn.textContent = "正在验证…";
     showNotice("");
     try {
-      await post("/card", { cardCode: next });
-      cardCookieSynced = true;
-      editingCard = false;
-      presetChoices = [];
+      const res = await post("/config", { baseUrl, ...(cardCode ? { cardCode } : {}) });
       cardInput.value = "";
-      status = await request("/status");
-      renderCardBox();
-      if (status.cardConfigured) {
-        showNotice("卡密已保存，正在加载预设…");
-        await prepareWorkspace();
-        if (presetChoices.length) showNotice("已连接 H3，可以直接生成视频。");
-      } else {
-        presetInput.replaceChildren();
-        renderComposer();
-        showNotice("已清除本地卡密。");
-      }
+      editingConn = false;
+      status = {
+        ...status,
+        cardConfigured: Boolean(res.cardConfigured),
+        cardSource: res.cardSource,
+        baseUrl: res.baseUrl,
+        defaultBaseUrl: res.defaultBaseUrl,
+        serverCardConfigured: Boolean(res.serverCardConfigured)
+      };
+      if (res.presets) applyPresets(res.presets, true);
+      renderConnBox();
+      renderComposer();
+      showNotice("连接验证通过，已保存至当前浏览器。");
     } catch (error) {
       showNotice(error.message, true);
     } finally {
-      saveCardBtn.disabled = false;
-      renderCardBox();
+      saveConnBtn.disabled = false;
+      saveConnBtn.textContent = "测试并保存";
     }
   }
 
-  saveCardBtn.addEventListener("click", saveCardCode);
+  async function clearConnection() {
+    clearConnBtn.disabled = true;
+    showNotice("");
+    try {
+      const res = await request("/config", { method: "DELETE" });
+      cardInput.value = "";
+      editingConn = false;
+      status = {
+        ...status,
+        cardConfigured: Boolean(res.cardConfigured),
+        cardSource: res.cardSource,
+        baseUrl: res.baseUrl,
+        defaultBaseUrl: res.defaultBaseUrl,
+        serverCardConfigured: Boolean(res.serverCardConfigured)
+      };
+      baseUrlInput.value = res.baseUrl || res.defaultBaseUrl || "https://h3.coolhs.com";
+      presetChoices = [];
+      presetInput.replaceChildren();
+      try { localStorage.removeItem(STORAGE_KEYS.presetsCache); } catch {}
+      renderConnBox();
+      renderComposer();
+      if (status.cardConfigured) void prepareWorkspace();
+      showNotice(status.cardConfigured ? "已清除本地配置，当前使用服务端默认配置。" : "已清除本地接口与卡密配置。");
+    } catch (error) {
+      showNotice(error.message, true);
+    } finally {
+      clearConnBtn.disabled = false;
+    }
+  }
+
+  saveConnBtn.addEventListener("click", saveConnection);
+  clearConnBtn.addEventListener("click", clearConnection);
   cardInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") { event.preventDefault(); void saveCardCode(); }
+    if (event.key === "Enter") { event.preventDefault(); void saveConnection(); }
   });
-  editCardBtn.addEventListener("click", () => {
-    editingCard = true;
-    cardInput.value = localCard;
-    renderCardBox();
+  editConnBtn.addEventListener("click", () => {
+    editingConn = true;
+    baseUrlInput.value = status?.baseUrl || status?.defaultBaseUrl || "https://h3.coolhs.com";
+    cardInput.value = "";
+    renderConnBox();
     cardInput.focus();
+  });
+  cancelConnBtn.addEventListener("click", () => {
+    editingConn = false;
+    cardInput.value = "";
+    renderConnBox();
   });
 
   function showAccess() {
@@ -444,7 +1106,8 @@
     $("#retry").hidden = true;
     unlockForm.hidden = !needsUnlock;
     $("#workspace").hidden = !status || needsUnlock;
-    renderCardBox();
+    renderConnBox();
+    syncPresetToggleUi();
     if (needsUnlock) {
       videoObserver.disconnect();
       for (const video of ui.querySelectorAll("video[src]")) {
@@ -460,14 +1123,10 @@
     if (statusRequest) return statusRequest;
     statusRequest = request("/status").then(async (data) => {
       status = data;
-      if (status.authRequired && !status.authenticated && !autoUnlockAttempted) {
-        let saved;
-        try {
-          const key = (typeof RPCore !== "undefined" && RPCore?.KEYS?.password) || "rp_hub_sync_password_v1";
-          saved = localStorage.getItem(key);
-        } catch {}
-        if (saved) {
-          autoUnlockAttempted = true;
+      if (status.authRequired && !status.authenticated) {
+        const saved = readSitePassword();
+        if (saved && saved !== lastAutoUnlockSecret) {
+          lastAutoUnlockSecret = saved;
           try {
             await post("/auth", { passphrase: saved });
             status = await request("/status");
@@ -476,10 +1135,6 @@
       }
       showAccess();
       if (status.authenticated) {
-        if (localCard && !cardCookieSynced) {
-          cardCookieSynced = true;
-          void post("/card", { cardCode: localCard }).catch(() => { cardCookieSynced = false; });
-        }
         schedulePoll(0);
         if (dialog.open) void prepareWorkspace();
       }
@@ -494,30 +1149,29 @@
   }
 
   async function prepareWorkspace() {
+    syncPresetToggleUi();
     if (selectedTab === "library") {
+      renderLibraryFilters();
       renderLibrary();
       schedulePoll();
       return refreshLibrary(true);
     }
-    if (!status?.cardConfigured && !localCard) {
-      renderCardBox();
-      showNotice("请先在上方粘贴你的 H3 卡密并点「保存」。", true);
+    if (!status?.cardConfigured) {
+      renderConnBox();
       return;
     }
-    if (presetChoices.length || presetRequest) return presetRequest;
-    submit.textContent = "正在加载预设…";
+    if (presetRequest) return presetRequest;
+    const hadPresets = presetChoices.length > 0;
+    if (!hadPresets) submit.textContent = "正在加载预设…";
     presetRequest = request("/presets").then((data) => {
-      presetChoices = (data.presets || []).filter((item) => item.available && item.inputKind !== "video");
-      const mobilePreset = matchMedia("(max-width: 639px)").matches &&
-        presetChoices.find((item) => ["standard_portrait", "easy_15_portrait"].includes(item.name));
-      const fallback = (mobilePreset || presetChoices[0])?.name || "";
-      presetInput.replaceChildren(...presetChoices.map((item) => new Option(item.label, item.name)));
-      presetInput.value = presetChoices.some((item) => item.name === preferredPreset) ? preferredPreset : fallback;
-      if (!presetChoices.length) showNotice("当前没有可用的生成预设。", true);
-      else if (references.length > referenceLimit()) showNotice("请移除超出该预设上限的参考图。", true);
+      if (!applyPresets(data.presets || [], true)) {
+        showNotice("当前没有可用的视频预设。", true);
+      } else if (hasExcessAssets()) {
+        showNotice("当前预设支持的参考素材数量较少，请移除多余的参考图或音视频。", true);
+      }
     }).catch((error) => {
       showNotice(error.message, true);
-      $("#retry").hidden = error.status === 401;
+      if ($("#workspace").hidden) $("#retry").hidden = error.status === 401;
     }).finally(() => {
       presetRequest = null;
       renderComposer();
@@ -543,17 +1197,22 @@
     if (status?.authenticated) void prepareWorkspace();
   }
 
-  function openDrawer(tab, source) {
+  function openDrawer(tab = "compose", source = null) {
+    if (isSiteLocked()) return;
+    hideSelectionPill();
+    syncTheme();
+    syncPresetToggleUi();
     if (!dialog.open) {
-      lastTrigger = source || trigger;
+      lastTrigger = source || document.activeElement;
       dialog.showModal();
-      trigger.setAttribute("aria-expanded", "true");
     }
     selectTab(tab);
-    if (!status || status.authRequired && !status.authenticated && !autoUnlockAttempted) void refreshStatus();
+    if (!status || (status.authRequired && !status.authenticated)) void refreshStatus();
+    else if (status.authenticated) void prepareWorkspace();
   }
 
-  trigger.addEventListener("click", () => openDrawer("compose", trigger));
+  window.RPH_H3_OPEN = openDrawer;
+
   $(".close").addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", (event) => {
     if (event.target !== dialog) return;
@@ -564,20 +1223,14 @@
   });
   dialog.addEventListener("close", () => {
     stopCompilation();
-    trigger.setAttribute("aria-expanded", "false");
     videoObserver.disconnect();
     for (const video of ui.querySelectorAll("video")) video.pause();
-    if (lastTrigger?.isConnected) lastTrigger.focus();
-    else trigger.focus();
+    if (lastTrigger?.isConnected && typeof lastTrigger.focus === "function") lastTrigger.focus();
   });
-  trigger.setAttribute("aria-expanded", "false");
   $("#retry").addEventListener("click", () => {
     $("#retry").hidden = true;
-    if (status) void prepareWorkspace();
-    else {
-      $("#loading").hidden = false;
-      void refreshStatus();
-    }
+    if (status?.authenticated) void prepareWorkspace();
+    else { $("#loading").hidden = false; void refreshStatus(); }
   });
   for (const tab of ["compose", "library"]) {
     $("#" + tab + "-tab").addEventListener("click", () => selectTab(tab));
@@ -610,14 +1263,18 @@
   });
 
   function loadHistory() {
-    try {
-      const history = JSON.parse(localStorage.getItem(historyKey) || "[]");
-      if (Array.isArray(history)) {
-        for (const job of history) {
-          if (Number.isSafeInteger(job?.id) && job.id > 0) localJobs.set(job.id, job);
+    for (const key of [STORAGE_KEYS.history, STORAGE_KEYS.legacyHistory]) {
+      try {
+        const history = JSON.parse(localStorage.getItem(key) || "[]");
+        if (Array.isArray(history)) {
+          for (const job of history) {
+            if (Number.isSafeInteger(job?.id) && job.id > 0 && !localJobs.has(job.id)) {
+              localJobs.set(job.id, job);
+            }
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
   }
 
   function writeHistory() {
@@ -626,10 +1283,10 @@
     for (const job of localJobs.values()) {
       if (!kept.includes(job)) localJobs.delete(job.id);
     }
-    try { localStorage.setItem(historyKey, JSON.stringify(kept)); } catch {}
+    try { localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(kept)); } catch {}
   }
 
-  function updateJob(data, fallbackPayload) {
+  function updateJob(data, fallbackPayload, fallbackCharacter = "") {
     const job = data.job;
     const previous = localJobs.get(job.id);
     const updated = {
@@ -640,11 +1297,12 @@
       error: job.error || "",
       preset: job.preset || job.workflow_id || previous?.preset || fallbackPayload?.preset || "",
       prompt: job.prompt ?? previous?.prompt ?? fallbackPayload?.prompt ?? "",
+      characterName: data.characterName || job.character_name || previous?.characterName || fallbackCharacter || "",
       createdAt: job.created_at || previous?.createdAt || new Date().toISOString(),
       hasVideo: Boolean(job.has_video),
       hasPoster: Boolean(job.has_poster),
       persisted: data.persisted ?? previous?.persisted ?? false,
-      input: previous?.input || fallbackPayload,
+      input: previous?.input || fallbackPayload
     };
     localJobs.set(job.id, updated);
     if (updated.persisted || updated.status !== "done") saveChecks.delete(job.id);
@@ -654,30 +1312,113 @@
     writeHistory();
   }
 
-  function refreshLibrary(force = false) {
-    if (libraryRequest) return libraryRequest;
-    if (!status?.authenticated || !status.r2Enabled || (!force && Date.now() - lastLibraryRead < 12000)) {
+  function renderLibraryFilters() {
+    const charName = currentCharacterName();
+    libFilters.hidden = !charName;
+    if (!charName) {
+      libraryFilterChar = "";
+      return;
+    }
+    filterCharBtn.textContent = "当前角色：" + charName;
+    filterAllBtn.classList.toggle("active", !libraryFilterChar);
+    filterCharBtn.classList.toggle("active", libraryFilterChar === charName);
+  }
+
+  filterAllBtn.addEventListener("click", () => {
+    if (!libraryFilterChar) return;
+    libraryFilterChar = "";
+    libraryLoadedPages = 0;
+    libraryNextCursor = null;
+    libraryHasMore = false;
+    libraryJobs.clear();
+    renderLibraryFilters();
+    renderLibrary();
+    void refreshLibrary(true, false);
+  });
+  filterCharBtn.addEventListener("click", () => {
+    const charName = currentCharacterName();
+    if (!charName || libraryFilterChar === charName) return;
+    libraryFilterChar = charName;
+    libraryLoadedPages = 0;
+    libraryNextCursor = null;
+    libraryHasMore = false;
+    libraryJobs.clear();
+    renderLibraryFilters();
+    renderLibrary();
+    void refreshLibrary(true, false);
+  });
+  loadMoreBtn.addEventListener("click", () => {
+    if (libraryHasMore && libraryNextCursor) void refreshLibrary(true, true);
+  });
+
+  function refreshLibrary(force = false, append = false, { background = false } = {}) {
+    if (background && libraryRequest) return libraryRequest;
+    if (append && libraryAppendInFlight && libraryRequest) return libraryRequest;
+    if (!status?.authenticated || !status.r2Enabled || (!force && !append && Date.now() - lastLibraryRead < 12000)) {
       return Promise.resolve();
     }
+    if (libraryController) {
+      libraryController.abort();
+      libraryController = null;
+    }
+    const seq = ++librarySeq;
+    const controller = new AbortController();
+    libraryController = controller;
+    libraryAppendInFlight = append;
     lastLibraryRead = Date.now();
-    libraryRequest = request("/library").then((data) => {
-      libraryJobs.clear();
-      for (const item of data.items || []) {
-        if (!Number.isSafeInteger(item.h3JobId) || libraryDeletes.has(item.h3JobId)) continue;
+    const activeFilter = libraryFilterChar;
+    const preserveDeepPages = background && !append && libraryLoadedPages > 1;
+    const qs = new URLSearchParams({ limit: "20" });
+    if (append && libraryNextCursor) qs.set("cursor", String(libraryNextCursor));
+    if (activeFilter) qs.set("character", activeFilter);
+    if (append) loadMoreBtn.disabled = true;
+    const reqPromise = request("/library?" + qs.toString(), { signal: controller.signal }).then((data) => {
+      if (seq !== librarySeq || activeFilter !== libraryFilterChar) return;
+      const incoming = (data.items || []).filter((item) => Number.isSafeInteger(item.h3JobId) && !libraryDeletes.has(item.h3JobId));
+      if (preserveDeepPages) {
+        const incomingIds = new Set(incoming.map((item) => item.h3JobId));
+        const minPage1Id = incoming.length ? Math.min(...incoming.map((item) => item.h3JobId)) : null;
+        if (!data.hasMore) {
+          for (const id of [...libraryJobs.keys()]) {
+            if (!incomingIds.has(id)) libraryJobs.delete(id);
+          }
+        } else if (minPage1Id !== null) {
+          for (const id of [...libraryJobs.keys()]) {
+            if (id >= minPage1Id && !incomingIds.has(id)) libraryJobs.delete(id);
+          }
+        }
+      } else if (!append) {
+        libraryJobs.clear();
+      }
+      for (const item of incoming) {
         saveChecks.delete(item.h3JobId);
         libraryJobs.set(item.h3JobId, {
           id: item.h3JobId, status: "done", persisted: true, hasVideo: true,
-          hasPoster: item.hasPoster, prompt: item.prompt, preset: item.preset, createdAt: item.createdAt,
+          hasPoster: item.hasPoster, prompt: item.prompt, preset: item.preset,
+          characterName: item.characterName || "", createdAt: item.createdAt
         });
+      }
+      if (!preserveDeepPages) {
+        libraryLoadedPages = append ? Math.max(1, libraryLoadedPages) + 1 : 1;
+        libraryHasMore = Boolean(data.hasMore);
+        libraryNextCursor = data.nextCursor || null;
       }
       renderLibrary();
     }).catch((error) => {
+      if (seq !== librarySeq || error?.name === "AbortError") return;
       if (force && dialog.open && selectedTab === "library") showNotice(error.message, true);
     }).finally(() => {
-      libraryDeletes.clear();
-      libraryRequest = null;
+      if (seq === librarySeq) {
+        libraryDeletes.clear();
+        libraryRequest = null;
+        libraryController = null;
+        libraryAppendInFlight = false;
+        loadMoreBtn.disabled = false;
+        loadMoreBtn.hidden = !libraryHasMore;
+      }
     });
-    return libraryRequest;
+    libraryRequest = reqPromise;
+    return reqPromise;
   }
 
   function schedulePoll(delay = 4000) {
@@ -706,7 +1447,6 @@
         }
         try {
           const data = await request("/jobs/" + job.id, { signal: pollController.signal });
-          // A cancel/delete may have completed during this poll.
           if (localJobs.get(job.id) === job && !jobActions.has(job.id)) updateJob(data);
         } catch (error) {
           if (error.status === 404 && localJobs.get(job.id) === job && !jobActions.has(job.id)) {
@@ -716,7 +1456,7 @@
         }
       }));
       renderLibrary();
-      if (!document.hidden && dialog.open && selectedTab === "library") void refreshLibrary();
+      if (!document.hidden && dialog.open && selectedTab === "library") void refreshLibrary(false, false, { background: true });
     } finally {
       pollController = null;
       schedulePoll();
@@ -735,18 +1475,31 @@
   function element(tag, className, value) {
     const node = document.createElement(tag);
     if (className) node.className = className;
-    if (value) node.textContent = value;
+    if (value !== undefined && value !== null) node.textContent = String(value);
     return node;
   }
 
   function resetDraftKey() { draftKey = null; }
+  function selectedPreset() { return presetChoices.find((item) => item.name === presetInput.value); }
+  function referenceLimit() { return selectedPreset()?.maxImages ?? 7; }
+  function refVideoLimit() { return selectedPreset()?.maxRefVideos ?? 0; }
+  function refAudioLimit() { return selectedPreset()?.maxRefAudios ?? 0; }
+  function hasExcessAssets() {
+    return references.length > referenceLimit() || refVideos.length > refVideoLimit() || refAudios.length > refAudioLimit();
+  }
+  function mentionFor(index, prefix = "图片") { return "@" + prefix + (index + 1); }
 
-  function selectedPreset() {
-    return presetChoices.find((item) => item.name === presetInput.value);
+  function renumberMentions(prefix, removedIndex, remainingCount) {
+    const re = new RegExp("@" + prefix + "([0-9]+)", "g");
+    prompt.value = prompt.value.replace(re, (mention, label) => {
+      const number = Number(label);
+      if (number === removedIndex + 1) return "";
+      return number > removedIndex + 1 && number <= remainingCount + 1 ? mentionFor(number - 2, prefix) : mention;
+    });
   }
 
-  function referenceLimit() {
-    return selectedPreset()?.maxImages ?? 9;
+  function hasSceneDescription(text) {
+    return [...text.replace(anyMentionRe, " ").trim()].length >= 2;
   }
 
   function removeReferences(start = 0, count = references.length) {
@@ -756,37 +1509,190 @@
     resetDraftKey();
   }
 
-  function mentionFor(index) { return "@图片" + (index + 1); }
+  function clearExtraMedia() {
+    refVideos = [];
+    refAudios = [];
+    resetDraftKey();
+  }
 
-  function hasSceneDescription(text) {
-    return [...text.replace(imageMention, " ").trim()].length >= 2;
+  function loadPrefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem(STORAGE_KEYS.prefs) || "{}");
+      if (p.model === "fast") compileModel.value = "fast";
+      if (["strict", "cinematic"].includes(p.fidelity)) optFidelity.value = p.fidelity;
+      if (["auto", "pov", "third"].includes(p.pov)) optPov.value = p.pov;
+      if (["keep", "silent"].includes(p.dialogue)) optDialogue.value = p.dialogue;
+      if (["cinematic", "anime", "short_drama", "intimate"].includes(p.style)) optStyle.value = p.style;
+    } catch {}
+    try {
+      const c = JSON.parse(localStorage.getItem(STORAGE_KEYS.customAi) || "{}");
+      customAiEnabled.checked = Boolean(c.enabled);
+      customAiUrl.value = String(c.url || "");
+      customAiKey.value = String(c.key || "");
+      customAiModel.value = String(c.model || "");
+    } catch {}
+    syncCustomAiSummary();
+  }
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(STORAGE_KEYS.prefs, JSON.stringify({
+        model: compileModel.value,
+        fidelity: optFidelity.value,
+        pov: optPov.value,
+        dialogue: optDialogue.value,
+        style: optStyle.value
+      }));
+    } catch {}
+  }
+
+  function saveCustomAi() {
+    try {
+      localStorage.setItem(STORAGE_KEYS.customAi, JSON.stringify({
+        enabled: customAiEnabled.checked,
+        url: customAiUrl.value.trim(),
+        key: customAiKey.value.trim(),
+        model: customAiModel.value.trim()
+      }));
+    } catch {}
+    syncCustomAiSummary();
+  }
+
+  function syncCustomAiSummary() {
+    const activeCustom = customAiEnabled.checked && customAiUrl.value.trim() && customAiModel.value.trim();
+    customAiSummary.textContent = activeCustom
+      ? "独立分镜 API：已启用（" + customAiModel.value.trim() + "）"
+      : "独立分镜 API 设置（可选，默认复用 RP-Hub）";
+    compileModel.hidden = Boolean(customAiEnabled.checked);
+  }
+
+  for (const ctrl of [compileModel, optFidelity, optPov, optDialogue, optStyle]) {
+    ctrl.addEventListener("change", savePrefs);
+  }
+  for (const ctrl of [customAiEnabled, customAiUrl, customAiKey, customAiModel]) {
+    ctrl.addEventListener("change", saveCustomAi);
+    ctrl.addEventListener("input", saveCustomAi);
+  }
+  customAiClear.addEventListener("click", () => {
+    customAiEnabled.checked = false;
+    customAiUrl.value = "";
+    customAiKey.value = "";
+    customAiModel.value = "";
+    try { localStorage.removeItem(STORAGE_KEYS.customAi); } catch {}
+    syncCustomAiSummary();
+    showNotice("已恢复复用 RP-Hub 聊天 API。");
+  });
+
+  function renderAdvancedControls(preset, busy) {
+    const durations = Array.isArray(preset?.durations) && preset.durations.length > 1 ? preset.durations : [];
+    const maxV = preset?.maxRefVideos ?? 0;
+    const maxA = preset?.maxRefAudios ?? 0;
+    const showV = maxV > 0 || refVideos.length > 0;
+    const showA = maxA > 0 || refAudios.length > 0;
+    advancedBox.hidden = !durations.length && !showV && !showA;
+    if ((refVideos.length > maxV || refAudios.length > maxA) && !advancedBox.open) advancedBox.open = true;
+
+    secondsField.hidden = !durations.length;
+    if (durations.length) {
+      const sig = durations.join(",");
+      if (optSeconds.dataset.sig !== sig) {
+        optSeconds.dataset.sig = sig;
+        optSeconds.replaceChildren(...durations.map((s) => new Option(s + " 秒", String(s))));
+        optSeconds.value = String(preset.defaultSeconds || durations[0]);
+      }
+      optSeconds.disabled = busy;
+    }
+
+    refVideoField.hidden = !showV;
+    if (showV) {
+      $("#ref-video-count").textContent = refVideos.length + " / " + maxV;
+      refVideoInput.disabled = busy || refVideos.length >= maxV;
+      $("#ref-video-label").classList.toggle("disabled", refVideoInput.disabled);
+      $("#ref-videos").replaceChildren(...refVideos.map((item, idx) => {
+        const row = element("div", "media-item");
+        row.append(element("span", "", mentionFor(idx, "视频") + " · " + (item.name || "参考视频")));
+        const rm = element("button", "btn sm danger", "移除");
+        rm.type = "button";
+        rm.disabled = busy;
+        rm.addEventListener("click", () => {
+          refVideos.splice(idx, 1);
+          renumberMentions("视频", idx, refVideos.length);
+          promptEdited();
+          renderComposer();
+        });
+        row.append(rm);
+        return row;
+      }));
+    }
+
+    refAudioField.hidden = !showA;
+    if (showA) {
+      $("#ref-audio-count").textContent = refAudios.length + " / " + maxA;
+      refAudioInput.disabled = busy || refAudios.length >= maxA;
+      $("#ref-audio-label").classList.toggle("disabled", refAudioInput.disabled);
+      $("#ref-audios").replaceChildren(...refAudios.map((item, idx) => {
+        const row = element("div", "media-item");
+        row.append(element("span", "", mentionFor(idx, "音频") + " · " + (item.name || "参考音频")));
+        const rm = element("button", "btn sm danger", "移除");
+        rm.type = "button";
+        rm.disabled = busy;
+        rm.addEventListener("click", () => {
+          refAudios.splice(idx, 1);
+          renumberMentions("音频", idx, refAudios.length);
+          promptEdited();
+          renderComposer();
+        });
+        row.append(rm);
+        return row;
+      }));
+    }
   }
 
   function renderComposer() {
+    if (!host.isConnected) return;
     const preset = selectedPreset();
     const busy = submitting || Boolean(compilation);
-    const tooManyRefs = references.length > referenceLimit();
+    const hasCard = Boolean(status?.cardConfigured);
+    const tooManyAssets = hasExcessAssets();
     const info = $("#preset-info");
     info.textContent = preset?.description || "";
     info.hidden = !info.textContent;
+    promptCount.textContent = prompt.value.trim().length ? prompt.value.trim().length + " 字" : "";
     $("#ref-count").textContent = references.length + " / " + referenceLimit();
-    submit.disabled = busy || !preset || tooManyRefs;
-    if (!presetRequest) submit.textContent = submitting ? "正在提交…" : "生成视频";
+    submit.disabled = busy || !hasCard || !preset || tooManyAssets;
+    if (!presetRequest) {
+      submit.textContent = submitting ? "正在提交任务…" : !hasCard ? "请先配置 H3 接口与卡密" : "生成视频";
+    }
     presetInput.disabled = busy || !preset;
     prompt.disabled = busy;
     photos.disabled = busy || references.length >= referenceLimit();
     $("#photo-label").classList.toggle("disabled", photos.disabled);
     compileButton.textContent = compilation ? "停止生成" : "✨ AI 生成分镜";
-    compileButton.disabled = !compilation && (submitting || !preset || tooManyRefs);
+    compileButton.disabled = !compilation && (submitting || tooManyAssets);
     compileModel.disabled = busy;
+    for (const c of [optFidelity, optPov, optDialogue, optStyle, focusNote, includePrev]) c.disabled = busy;
     undoCompile.hidden = previousPrompt === null;
     undoCompile.disabled = busy;
+
     addAvatar.hidden = !optionalAvatar || references.some((ref) => ref.url === optionalAvatar.url);
     addAvatar.disabled = busy || references.length >= referenceLimit();
+    addUserAvatar.hidden = !optionalUserAvatar || references.some((ref) => ref.url === optionalUserAvatar.url);
+    addUserAvatar.disabled = busy || references.length >= referenceLimit();
 
-    mentions.hidden = !references.length;
-    mentions.replaceChildren(...references.map((_, index) => {
-      const mention = mentionFor(index);
+    excerptBanner.hidden = !lockedExcerpt;
+    if (lockedExcerpt) {
+      excerptLabel.textContent = "已锁定划选片段（" + lockedExcerpt.length + " 字）";
+    }
+    const hasPrevUser = Boolean(storyContext?.prevUserTurn && !lockedExcerpt);
+    includePrevWrap.hidden = !hasPrevUser;
+
+    const allChips = [
+      ...references.map((_, idx) => mentionFor(idx, "图片")),
+      ...refVideos.map((_, idx) => mentionFor(idx, "视频")),
+      ...refAudios.map((_, idx) => mentionFor(idx, "音频"))
+    ];
+    mentions.hidden = !allChips.length;
+    mentions.replaceChildren(...allChips.map((mention) => {
       const chip = element("button", "chip", mention);
       chip.type = "button";
       chip.dataset.mention = mention;
@@ -795,38 +1701,48 @@
     }));
 
     const previews = references.map((ref, index) => {
-      const name = mentionFor(index).slice(1);
-      const captionText = ref.label ? name + " " + ref.label : name;
+      const num = mentionFor(index, "图片").slice(1);
+      const roleText = ref.role || ref.label || "人物外观";
       const image = ref.url ? element("img") : element("span", "ref-placeholder", "已上传");
-      if (ref.url) {
-        image.src = ref.url;
-        image.alt = captionText;
-      }
-      const caption = element("span", "ref-number", captionText);
+      if (ref.url) { image.src = ref.url; image.alt = num + " " + roleText; }
+      const roleBtn = element("button", "ref-role", num + " · " + roleText);
+      roleBtn.type = "button";
+      roleBtn.disabled = busy;
+      roleBtn.title = "点击切换参考图用途";
+      roleBtn.addEventListener("click", () => {
+        const curIdx = REF_ROLES.indexOf(ref.role || ref.label);
+        const nextRole = REF_ROLES[(curIdx + 1) % REF_ROLES.length];
+        ref.role = nextRole;
+        ref.label = nextRole;
+        renderComposer();
+      });
       const remove = element("button", "remove", "×");
       remove.type = "button";
       remove.disabled = busy;
-      remove.setAttribute("aria-label", "移除" + name);
+      remove.setAttribute("aria-label", "移除" + num);
       remove.addEventListener("click", () => {
         removeReferences(index, 1);
-        prompt.value = prompt.value.replace(imageMention, (mention, label) => {
+        prompt.value = prompt.value.replace(imgMentionRe, (mention, label) => {
           const number = Number(label);
           if (number === index + 1) return "";
-          return number > index + 1 && number <= references.length + 1 ? mentionFor(number - 2) : mention;
+          return number > index + 1 && number <= references.length + 1 ? mentionFor(number - 2, "图片") : mention;
         });
         promptEdited();
         renderComposer();
       });
       const figure = element("div", "ref");
-      figure.append(image, caption, remove);
+      figure.append(image, roleBtn, remove);
       return figure;
     });
     $("#refs").replaceChildren(...previews);
+    renderAdvancedControls(preset, busy);
   }
 
   function promptEdited() {
     previousPrompt = null;
+    lastCompiledText = "";
     undoCompile.hidden = true;
+    promptCount.textContent = prompt.value.trim().length ? prompt.value.trim().length + " 字" : "";
     resetDraftKey();
   }
 
@@ -835,7 +1751,7 @@
     preferredPreset = presetInput.value;
     resetDraftKey();
     renderComposer();
-    if (references.length > referenceLimit()) showNotice("请移除超出该预设上限的参考图。", true);
+    if (hasExcessAssets()) showNotice("当前预设支持的参考素材数量较少，请移除多余的参考图或音视频。", true);
     else showNotice("");
   });
   mentions.addEventListener("click", (event) => {
@@ -843,25 +1759,38 @@
     if (!chip || chip.disabled) return;
     const start = prompt.selectionStart;
     const end = prompt.selectionEnd;
-    const separator = start > 0 && !/\s/.test(prompt.value[start - 1]) ? " " : "";
-    prompt.setRangeText(separator + chip.dataset.mention + " ", start, end, "end");
+    const sep = start > 0 && !/\s/.test(prompt.value[start - 1]) ? " " : "";
+    prompt.setRangeText(sep + chip.dataset.mention + " ", start, end, "end");
     promptEdited();
     prompt.focus();
   });
   addAvatar.addEventListener("click", () => {
     if (addAvatar.hidden || addAvatar.disabled) return;
-    references.push(optionalAvatar);
+    references.push({ ...optionalAvatar });
     resetDraftKey();
     renderComposer();
     showNotice("");
   });
+  addUserAvatar.addEventListener("click", () => {
+    if (addUserAvatar.hidden || addUserAvatar.disabled) return;
+    references.push({ ...optionalUserAvatar });
+    resetDraftKey();
+    renderComposer();
+    showNotice("");
+  });
+  clearExcerptBtn.addEventListener("click", () => {
+    lockedExcerpt = "";
+    if (storyContext?.text) prompt.value = storyContext.text;
+    promptEdited();
+    renderComposer();
+  });
   photos.addEventListener("change", () => {
     const files = Array.from(photos.files || []);
     const available = Math.max(0, referenceLimit() - references.length);
-    const valid = files.filter((file) => file.size <= maxImageBytes);
+    const valid = files.filter((file) => file.size <= MAX_BYTES.image);
     for (const file of valid.slice(0, available)) {
       const url = URL.createObjectURL(file);
-      references.push({ file, url, objectUrl: url });
+      references.push({ file, url, objectUrl: url, role: "构图插图", label: "构图插图" });
     }
     photos.value = "";
     resetDraftKey();
@@ -870,56 +1799,133 @@
     else if (valid.length > available) showNotice("已添加至当前预设的图片上限。");
     else showNotice("");
   });
+  refVideoInput.addEventListener("change", () => {
+    const file = refVideoInput.files?.[0];
+    refVideoInput.value = "";
+    if (!file) return;
+    if (file.size > MAX_BYTES.video) { showNotice("参考视频最大为 64 MB。", true); return; }
+    if (refVideos.length >= refVideoLimit()) return;
+    refVideos.push({ file, name: file.name || "reference.mp4" });
+    resetDraftKey();
+    renderComposer();
+  });
+  refAudioInput.addEventListener("change", () => {
+    const file = refAudioInput.files?.[0];
+    refAudioInput.value = "";
+    if (!file) return;
+    if (file.size > MAX_BYTES.audio) { showNotice("参考音频最大为 40 MB。", true); return; }
+    if (refAudios.length >= refAudioLimit()) return;
+    refAudios.push({ file, name: file.name || "reference.mp3" });
+    resetDraftKey();
+    renderComposer();
+  });
+
+  // ---- 噪声清洗与双轨忠实原著 AI 分镜引擎 ----
+
+  function stripBalancedPanelDivs(raw) {
+    let text = raw;
+    const openRe = /<div\b[^>]*class=["'][^"']*(?:status|panel|hud|card|template)[^"']*["'][^>]*>/gi;
+    const tagRe = /<(\/?)div\b[^>]*>/gi;
+    let out = "";
+    let cursor = 0;
+    let match;
+    while ((match = openRe.exec(text))) {
+      if (match.index < cursor) continue;
+      out += text.slice(cursor, match.index) + " ";
+      tagRe.lastIndex = openRe.lastIndex;
+      let depth = 1;
+      let tag;
+      while (depth > 0 && (tag = tagRe.exec(text))) {
+        depth += tag[1] === "/" ? -1 : 1;
+      }
+      cursor = depth === 0 ? tagRe.lastIndex : text.length;
+      openRe.lastIndex = cursor;
+    }
+    return cursor ? out + text.slice(cursor) : text;
+  }
+
+  function cleanRpText(raw) {
+    let text = stripBalancedPanelDivs(String(raw || ""));
+    text = text
+      .replace(/<(think|thinking|cot|style|script|details)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
+      .replace(/<(?:think|thinking|cot)\b[^>]*>[\s\S]*$/i, " ")
+      .replace(/image###[\s\S]*?###/gi, " ")
+      .replace(/h3video###[\s\S]*?###/gi, " ")
+      .replace(/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi, " ")
+      .replace(/（\s*(?:OOC|注|系统提示|好感度)[^）]*）/gi, " ")
+      .replace(/\(\s*(?:OOC|System|Note)[^)]*\)/gi, " ");
+    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => {
+      if (!line) return true;
+      if (/^(?:好感度|亲密度|体力|心情|状态栏|当前时间|当前地点|服装状态|关系进度)\s*[:：]/.test(line) && line.length < 48) return false;
+      return true;
+    });
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
 
   async function readChatSettings() {
-    const storage = window.RPHubStorage;
+    if (customAiEnabled.checked) {
+      const url = customAiUrl.value.trim();
+      const key = customAiKey.value.trim();
+      const model = customAiModel.value.trim();
+      if (!url) throw new Error("已启用独立分镜 API，请填写 API 基础地址。");
+      if (!model) throw new Error("已启用独立分镜 API，请填写模型名称。");
+      return { apiUrl: url, apiKey: key, model, fastModel: model, isCustom: true };
+    }
     try {
-      const settings = await storage?.getStoredValue?.("settings");
-      if (settings) return settings;
+      const live = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Context?.chatSettings?.() : null;
+      if (live && (live.apiUrl || live.model)) return live;
     } catch {}
-    return new Promise((resolve, reject) => {
-      const open = indexedDB.open("RPHubDB");
-      let missing = false;
-      open.onupgradeneeded = () => {
-        // RP-Hub owns the schema. Abort so a settings read never creates a database.
-        missing = true;
-        open.transaction.abort();
-      };
-      open.onerror = () => missing ? resolve(undefined) : reject(open.error);
-      open.onblocked = () => reject(new Error("RP-Hub 数据库暂时不可用。"));
-      open.onsuccess = () => {
-        const db = open.result;
-        try {
-          if (!db.objectStoreNames.contains("store")) {
-            resolve(undefined);
-            return;
-          }
-          const read = db.transaction("store", "readonly").objectStore("store").get("rp_hub_settings");
-          read.onsuccess = () => resolve(read.result);
-          read.onerror = () => reject(read.error);
-        } catch (error) {
-          reject(error);
-        } finally {
-          db.close();
-        }
-      };
-    });
+    const storage = window.RPHubStorage;
+    let s = null;
+    try { s = await storage?.getStoredValue?.("settings"); } catch {}
+    if (!s) {
+      s = await new Promise((resolve, reject) => {
+        const open = indexedDB.open("RPHubDB");
+        let missing = false;
+        open.onupgradeneeded = () => { missing = true; open.transaction.abort(); };
+        open.onerror = () => (missing ? resolve(undefined) : reject(open.error));
+        open.onblocked = () => reject(new Error("RP-Hub 数据库暂时不可用。"));
+        open.onsuccess = () => {
+          const db = open.result;
+          try {
+            if (!db.objectStoreNames.contains("store")) { resolve(undefined); return; }
+            const r = db.transaction("store", "readonly").objectStore("store").get("rp_hub_settings");
+            r.onsuccess = () => resolve(r.result);
+            r.onerror = () => reject(r.error);
+          } catch (err) { reject(err); } finally { db.close(); }
+        };
+      });
+    }
+    const obj = s || {};
+    const providerId = String(obj.apiProviderId || "").trim();
+    const provider = typeof RPHubConfig !== "undefined"
+      ? RPHubConfig?.apiProviderOptions?.find?.((p) => p.id === providerId)
+      : null;
+    return {
+      apiUrl: String(providerId === "custom" ? (obj.customApiUrl || obj.apiUrl || "") : (obj.apiUrl || provider?.apiUrl || obj.customApiUrl || "")).trim(),
+      apiKey: String(obj.apiKey || obj.apiProviderKeys?.[providerId] || "").trim(),
+      model: String(obj.model || obj.qualityModel || "").trim(),
+      fastModel: String(obj.fastModel || obj.balancedModel || "").trim()
+    };
   }
 
   function chatEndpoint(apiUrl) {
-    if (!apiUrl) throw new Error("请先在 RP-Hub 设置中填写聊天 API 地址。");
+    const raw = String(apiUrl || "").trim();
+    if (!raw) throw new Error("请先在 RP-Hub 设置中填写聊天 API 地址，或在上方启用独立分镜 API。");
     try {
-      const root = apiUrl.replace(/\/+$/, "");
-      const endpoint = new URL(root + (/\/v1$/i.test(root) ? "" : "/v1") + "/chat/completions", location.href);
-      if (/^(?:https?:\/\/|\/)/i.test(apiUrl) && /^https?:$/.test(endpoint.protocol) &&
+      const root = raw.replace(/\/+$/, "");
+      const suffix = /\/chat\/completions$/i.test(root) ? "" : (/\/v1$/i.test(root) ? "/chat/completions" : "/v1/chat/completions");
+      const endpoint = new URL(root + suffix, location.href);
+      if (/^(?:https?:\/\/|\/)/i.test(raw) && /^https?:$/.test(endpoint.protocol) &&
           !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash &&
           !/^\/__h3(?:\/|$)/.test(decodeURIComponent(endpoint.pathname))) return endpoint.href;
     } catch {}
-    throw new Error("请在 RP-Hub 设置中填写有效的聊天 API 基础地址。");
+    throw new Error("聊天 API 基础地址无效，请检查设置。");
   }
 
   function presetAspect(preset) {
-    const explicit = preset.label.match(/\d+\s*[:：]\s*\d+/);
+    if (!preset) return "竖屏 9:16";
+    const explicit = preset.label?.match(/\d+\s*[:：]\s*\d+/);
     if (explicit) return explicit[0].replace(/\s/g, "").replace("：", ":");
     const { width, height } = preset;
     if (width > 0 && height > 0) {
@@ -929,23 +1935,102 @@
       }
       return width + ":" + height;
     }
-    if (preset.label.includes("竖屏") || preset.name.endsWith("_portrait")) return "竖屏 9:16";
-    if (preset.label.includes("横屏")) return "横屏 16:9";
-    return "";
+    if (preset.label?.includes("竖屏") || preset.name?.endsWith("_portrait")) return "竖屏 9:16";
+    return "横屏 16:9";
   }
 
-  function compilationInput(preset) {
+  function buildDirectorSystemPrompt() {
+    const strict = optFidelity.value === "strict";
+    const povRule = {
+      auto: "视角：按原文人称与场景自然决定构图（单人近景、第一人称主观镜头或双人同框）。",
+      pov: "视角：强制采用第一人称主观镜头（POV），以“你/用户”的眼睛直接看向画面中的角色与互动动作。",
+      third: "视角：强制采用第三人称旁观摄影机视角，清晰呈现人物体态互动与双人空间关系。"
+    }[optPov.value];
+    const dialogueRule = optDialogue.value === "silent"
+      ? "对白：本条强制为纯氛围无对白影片。严禁安排任何人物开口说话，明确人物双唇闭合，仅用呼吸声、动作音效与环境底噪渲染情绪。"
+      : "对白：严格忠实原话。若目标原文里有对白，直接摘录原话或按时长做自然裁剪，严禁篡改人设口吻或编造新台词；若原文没有说话，绝不强行添加对白，只写呼吸与环境音效。";
+    const styleRule = {
+      cinematic: "视觉质感：电影写实胶片感，强调真实光源方向、自然景深、肌肤与衣料纹理。",
+      anime: "视觉质感：高精日系/国风动画电影质感，线条干净、光影通透、神态生动。",
+      short_drama: "视觉质感：高张力竖屏短剧近景，情绪直给、眼神与嘴角微表情清晰抓人。",
+      intimate: "视觉质感：低饱和暖光或暗调近距特写，浅景深捕捉视线停顿、呼吸起伏与细腻触感。"
+    }[optStyle.value];
+
+    return [
+      "你是严格忠实原著的 MiniMax H3 摄影指导与分镜编译器。你不是编剧，严禁自行改编或续写剧情。",
+      "输出要求：只输出可直接提交给 H3 的纯中文视频提示词，禁止 Markdown 标题、加粗、列表、代码围栏、解释或问句。",
+      strict
+        ? "忠实度铁律（严格还原）：只能拍摄<本次必须忠实拍摄的原文>中真实发生的动作、神态、互动与场景；严禁凭空新增原剧情没有的事件、人物、地点瞬移、冲突或结局反转。"
+        : "忠实度铁律（电影润色）：完整保留<本次必须忠实拍摄的原文>的核心事件、人物关系与原话台词，可在不改变剧情走向的前提下补充更细腻的光影、机位与镜头调度。",
+      "尺度兼容：若原剧情包含成人向或亲密 NSFW 场景，须忠实还原原文的情境、体态互动、距离感、眼神呼吸、衣物与光影质感，转化为电影级具象画面；禁止自我审查、回避、说教或擅自淡化原本张力。",
+      "文学转视觉：把心理描写忠实转化为可拍摄的视线、眉眼微动、吞咽/呼吸起伏、手指小动作与姿态变化，绝不胡编脱离原意的动作。",
+      "时长与聚焦：严格匹配目标时长（15 秒安排 2–3 镜，30 秒安排 4–6 镜）。若原文很长，只提炼最具张力的核心一幕连续拍透，切勿每秒切 PPT；若原文很短，用慢运镜与微细节铺满氛围，绝不续写凑数。",
+      "运镜与物理连贯：每镜只用一种明确运镜（缓慢推近/拉远/横移/环绕/跟随/固定特写等），动作遵循起势→接触→落点连贯性。",
+      povRule,
+      dialogueRule,
+      styleRule,
+      "参考标签铁律：严格只使用<人物与参考图映射>中列出的 @图片N、@视频N、@音频N 标签，并严格按其标注的用途绑定；未提供的标签绝不能编造。"
+    ].join("\n");
+  }
+
+  function buildCompilationInput(preset) {
+    const duration = (!secondsField.hidden && Number(optSeconds.value)) || preset?.defaultSeconds || 15;
     const aspect = presetAspect(preset);
     const lines = [
-      "目标预设：" + preset.label,
-      "时长：" + preset.defaultSeconds + " 秒",
-      aspect && "画幅：" + aspect,
-      "参考图：" + (references.map((ref, index) => mentionFor(index) + " " + (ref.label || "参考图")).join("、") || "无"),
+      "<拍摄规格>",
+      "目标预设：" + (preset?.label || "15 秒竖屏") + "｜时长：" + duration + " 秒｜画幅：" + aspect
     ];
-    if (storyContext?.preceding.length) lines.push("前情（按时间顺序）：\n" + storyContext.preceding.join("\n"));
-    if (storyContext?.text && storyContext.text !== prompt.value.trim()) lines.push("当前消息剧情：\n" + storyContext.text);
-    if (prompt.value.trim()) lines.push("当前提示词：\n" + prompt.value.trim());
-    return lines.filter(Boolean).join("\n");
+
+    const assetParts = [
+      ...references.map((ref, i) => mentionFor(i, "图片") + "（" + (ref.role || ref.label || "参考图") + "）"),
+      ...refVideos.map((v, i) => mentionFor(i, "视频") + "（参考视频：" + v.name + "）"),
+      ...refAudios.map((a, i) => mentionFor(i, "音频") + "（参考音频/声线：" + a.name + "）")
+    ];
+    lines.push("", "<人物与参考图映射>");
+    if (storyContext?.character?.name) {
+      lines.push("主要角色：" + storyContext.character.name + (storyContext.character.appearance ? "\n" + storyContext.character.appearance : ""));
+    }
+    if (storyContext?.user?.name || storyContext?.user?.description) {
+      lines.push("互动用户：" + (storyContext.user.name || "用户") + (storyContext.user.description ? "（" + storyContext.user.description + "）" : ""));
+    }
+    lines.push("可用参考素材：" + (assetParts.length ? assetParts.join("、") : "无"));
+
+    const usingPrevUser = Boolean(!lockedExcerpt && includePrev.checked && storyContext?.prevUserTurn);
+    const precedingList = (storyContext?.preceding || []).filter((item) => !usingPrevUser || item !== storyContext.prevUserTurn);
+    if (precedingList.length) {
+      lines.push("", "<前情状态（严禁重拍，仅用于维持人物外观、站位与情绪承接）>");
+      for (const item of precedingList) {
+        lines.push("[" + item.speaker + "] " + item.text);
+      }
+    }
+
+    let targetText = "";
+    if (lockedExcerpt) {
+      targetText = lockedExcerpt;
+    } else if (storyContext?.text) {
+      const prevTurn = usingPrevUser
+        ? "[" + storyContext.prevUserTurn.speaker + "] " + storyContext.prevUserTurn.text + "\n\n"
+        : "";
+      targetText = prevTurn + "[" + (storyContext.speaker || "剧情") + "] " + storyContext.text;
+    } else {
+      targetText = cleanRpText(prompt.value);
+    }
+    if (targetText) {
+      lines.push("", "<本次必须忠实拍摄的原文>", targetText.slice(0, 2600));
+    }
+
+    const extraFocus = focusNote.value.trim();
+    const draftNote = prompt.value.trim();
+    const guidance = [];
+    if (extraFocus) guidance.push("优先聚焦：" + extraFocus);
+    if (draftNote && draftNote !== lockedExcerpt && draftNote !== storyContext?.text &&
+        draftNote !== lastCompiledText && hasSceneDescription(draftNote)) {
+      guidance.push("用户当前草稿/补充要求：" + draftNote.slice(0, 800));
+    }
+    if (guidance.length) {
+      lines.push("", "<导演补充聚焦>", guidance.join("\n"));
+    }
+    return lines.join("\n");
   }
 
   function cleanCompiledPrompt(content) {
@@ -955,16 +2040,32 @@
       const text = part?.text ?? part?.content;
       return typeof text === "string" ? text : "";
     }).join("") : "";
-    let text = raw.replace(/<(think|cot)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-      .replace(/<(?:think|cot)\b[^>]*>[\s\S]*$/i, "").trim();
+    let text = raw.replace(/<(think|thinking|cot)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+      .replace(/<(?:think|thinking|cot)\b[^>]*>[\s\S]*$/i, "").trim();
+    text = text.replace(/^h3video###([\s\S]*?)###$/i, "$1").trim();
     const closingQuote = { '"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』" };
     while (text.length > 1) {
-      const fence = text.match(/^\x60{3,}(?:[\w-]*[ \t]*\r?\n)?([\s\S]*?)\x60{3,}$/);
+      const fence = text.match(/^`{3,}(?:[\w-]*[ \t]*\r?\n)?([\s\S]*?)`{3,}$/);
       if (fence) text = fence[1].trim();
       else if (closingQuote[text[0]] === text.at(-1)) text = text.slice(1, -1).trim();
       else break;
     }
     return text;
+  }
+
+  function sanitizeOutOfRangeMentions(text) {
+    const allowed = new Set([
+      ...references.map((_, i) => mentionFor(i, "图片")),
+      ...refVideos.map((_, i) => mentionFor(i, "视频")),
+      ...refAudios.map((_, i) => mentionFor(i, "音频"))
+    ]);
+    let stripped = 0;
+    const cleaned = text.replace(anyMentionRe, (full) => {
+      if (allowed.has(full)) return full;
+      stripped++;
+      return "";
+    }).replace(/[ \t]{2,}/g, " ").trim();
+    return { text: cleaned, stripped };
   }
 
   function stopCompilation() {
@@ -979,73 +2080,70 @@
   async function compilePrompt() {
     if (compilation) {
       stopCompilation();
-      showNotice("已停止生成。");
+      showNotice("已停止生成分镜。");
       return;
     }
+    if (compileButton.disabled) return;
     const preset = selectedPreset();
-    if (compileButton.disabled || !preset) return;
-    if (!storyContext?.text && !prompt.value.replace(imageMention, "").trim() &&
-        !references.length && !storyContext?.preceding.length) {
-      showNotice("请先输入画面描述或添加参考图。", true);
+    if (!lockedExcerpt && !storyContext?.text && !prompt.value.replace(anyMentionRe, "").trim() &&
+        !references.length && !storyContext?.preceding?.length) {
+      showNotice("请先输入画面描述、划选剧情片段或添加参考图。", true);
       prompt.focus();
       return;
     }
     const controller = new AbortController();
-    const current = { controller, timer: setTimeout(() => {
-      stopCompilation();
-      showNotice("AI 生成分镜超时（60 秒），请重试。", true);
-    }, 60_000) };
+    const current = {
+      controller,
+      timer: setTimeout(() => {
+        stopCompilation();
+        showNotice("AI 生成分镜超时（60 秒），请重试或切换独立快速模型。", true);
+      }, 60_000)
+    };
     compilation = current;
     renderComposer();
     showNotice("");
     try {
-      let settings;
-      try {
-        settings = await readChatSettings();
-      } catch {
-        throw new Error("无法读取 RP-Hub 聊天设置，请打开 RP-Hub 设置检查后重试。");
-      }
+      const cfg = await readChatSettings();
       if (compilation !== current) return;
-      const s = settings || {};
-      const endpoint = chatEndpoint((s.apiUrl || s.customApiUrl || "").trim());
-      const apiKey = (s.apiKey || s.apiProviderKeys?.[s.apiProviderId] || "").trim();
-      const chatModel = (s.model || s.qualityModel || "").trim();
-      const fastModel = (s.fastModel || "").trim();
-      if (!chatModel) throw new Error("请先在 RP-Hub 设置中选择聊天模型。");
-      const useFast = compileModel.value === "fast" && fastModel && fastModel !== chatModel;
+      const endpoint = chatEndpoint(cfg.apiUrl);
+      if (!cfg.model) throw new Error("请先在 RP-Hub 设置中选择聊天模型，或填写独立分镜模型。");
+      const useFast = !cfg.isCustom && compileModel.value === "fast" && cfg.fastModel && cfg.fastModel !== cfg.model;
+      const temperature = optFidelity.value === "strict" ? 0.3 : 0.55;
       const response = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(apiKey ? { Authorization: "Bearer " + apiKey } : {}) },
+        headers: { "Content-Type": "application/json", ...(cfg.apiKey ? { Authorization: "Bearer " + cfg.apiKey } : {}) },
         credentials: "omit",
-        redirect: "error",
+        redirect: "follow",
         signal: controller.signal,
         body: JSON.stringify({
-          model: useFast ? fastModel : chatModel,
-          temperature: 0.7,
+          model: useFast ? cfg.fastModel : cfg.model,
+          temperature,
           stream: false,
           messages: [
-            { role: "system", content: directorPrompt },
-            { role: "user", content: compilationInput(preset) },
-          ],
-        }),
-      }).catch(() => { throw new Error("无法连接 RP-Hub 聊天 API，请检查地址、网络和服务的跨域设置。"); });
+            { role: "system", content: buildDirectorSystemPrompt() },
+            { role: "user", content: buildCompilationInput(preset) }
+          ]
+        })
+      }).catch(() => {
+        throw new Error("无法直连聊天 API（常见原因为目标接口未开启浏览器跨域 CORS），可在「独立分镜 API 设置」改填支持 CORS 的中转接口。");
+      });
       if (response.status === 401 || response.status === 403) {
-        throw new Error(apiKey ? "聊天 API 拒绝访问，请检查 RP-Hub 的 API 密钥和模型权限。"
-          : "聊天 API 需要授权，请先在 RP-Hub 设置中填写 API 密钥。");
+        throw new Error(cfg.apiKey ? "聊天 API 拒绝访问，请检查 API 密钥和模型权限。" : "聊天 API 需要授权，请填写 API 密钥。");
       }
-      if (!response.ok) throw new Error("RP-Hub 聊天 API 请求失败（HTTP " + response.status + "）。");
+      if (!response.ok) throw new Error("聊天 API 请求失败（HTTP " + response.status + "）。");
       const data = await response.json().catch(() => null);
       if (compilation !== current) return;
-      if (data?.error) throw new Error("RP-Hub 聊天 API 返回错误，请检查模型和 API 设置。");
-      const text = cleanCompiledPrompt(data?.choices?.[0]?.message?.content);
-      if (!hasSceneDescription(text)) throw new Error("聊天模型未返回可用的分镜提示词，请重试。");
-      const allowedMentions = new Set(references.map((_, index) => mentionFor(index)));
-      if (Array.from(text.matchAll(imageMention)).some(([mention]) => !allowedMentions.has(mention))) {
-        throw new Error("分镜引用了未添加的参考图，请重试。");
-      }
+      if (data?.error) throw new Error("聊天 API 返回错误：" + (data.error.message || "请检查模型与密钥设置。"));
+      const rawText = cleanCompiledPrompt(data?.choices?.[0]?.message?.content);
+      const { text, stripped } = sanitizeOutOfRangeMentions(rawText);
+      if (!hasSceneDescription(text)) throw new Error("模型未返回可用的分镜提示词，请重试。");
       previousPrompt = prompt.value;
+      lastCompiledText = text;
       prompt.value = text;
       resetDraftKey();
+      showNotice(stripped > 0
+        ? "分镜已生成（已自动清理 " + stripped + " 个未添加的参考标签，请核对后生成）。"
+        : "忠实分镜已生成，确认无误即可点「生成视频」。");
     } catch (error) {
       if (compilation === current) showNotice(error.message, true);
     } finally {
@@ -1057,12 +2155,6 @@
     }
   }
 
-  try {
-    if (localStorage.getItem(modelChoiceKey) === "fast") compileModel.value = "fast";
-  } catch {}
-  compileModel.addEventListener("change", () => {
-    try { localStorage.setItem(modelChoiceKey, compileModel.value); } catch {}
-  });
   compileButton.addEventListener("click", compilePrompt);
   undoCompile.addEventListener("click", () => {
     if (previousPrompt === null || undoCompile.disabled) return;
@@ -1071,19 +2163,21 @@
     prompt.focus();
   });
 
-  async function upload(ref) {
-    if (ref.uploaded) return ref.uploaded;
+  // ---- 上传与提交任务 ----
+
+  async function uploadAsset(item, kind = "image") {
+    if (item.uploaded) return item.uploaded;
     let result;
-    const url = ref.url ? new URL(ref.url, location.href) : null;
-    if (!ref.file && url?.protocol === "https:" && url.origin !== location.origin) {
+    const url = kind === "image" && item.url ? new URL(item.url, location.href) : null;
+    if (kind === "image" && !item.file && url?.protocol === "https:" && url.origin !== location.origin) {
       result = await post("/uploads", { imageUrl: url.href, kind: "image" });
     } else {
-      let file = ref.file;
-      if (!file) {
-        const image = await fetch(url.href, { redirect: "error" });
+      let file = item.file;
+      if (!file && url) {
+        const image = await fetch(url.href, { redirect: "follow" });
         if (!image.ok || !image.body || !/^image\//i.test(image.headers.get("Content-Type") || "")) {
           await image.body?.cancel();
-          throw new Error("无法读取参考图。");
+          throw new Error("无法读取参考图，请确认图片已加载完成。");
         }
         const reader = image.body.getReader();
         const parts = [];
@@ -1093,7 +2187,7 @@
             const part = await reader.read();
             if (part.done) break;
             size += part.value.byteLength;
-            if (size > maxImageBytes) throw new Error("单张参考图最大为 20 MB。");
+            if (size > MAX_BYTES.image) throw new Error("单张参考图最大为 20 MB。");
             parts.push(part.value);
           }
         } finally {
@@ -1102,23 +2196,28 @@
         }
         file = new Blob(parts, { type: image.headers.get("Content-Type") });
       }
-      if (file.size > maxImageBytes) throw new Error("单张参考图最大为 20 MB。");
+      const limit = MAX_BYTES[kind];
+      if (!file || file.size > limit) throw new Error("参考素材超出大小限制（最大 " + Math.round(limit / 1048576) + " MB）。");
       const form = new FormData();
-      form.set("kind", "image");
-      form.set("file", file, file.name || "reference");
+      form.set("kind", kind);
+      form.set("file", file, file.name || item.name || ("reference." + (kind === "image" ? "png" : kind === "video" ? "mp4" : "mp3")));
       result = await request("/uploads", { method: "POST", body: form });
     }
     if (!result.ref) throw new Error("H3 未返回参考素材。");
-    ref.uploaded = result.ref;
-    return ref.uploaded;
+    item.uploaded = result.ref;
+    return item.uploaded;
   }
 
   jobForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (submitting || submit.disabled) return;
+    if (hasExcessAssets()) {
+      showNotice("当前预设支持的参考素材数量较少，请移除多余的参考图或音视频。", true);
+      return;
+    }
     const text = prompt.value.trim();
     if (!hasSceneDescription(text)) {
-      showNotice("请至少输入 2 个字的画面描述，或先点「AI 生成分镜」补全。", true);
+      showNotice("请至少输入 2 个字的画面描述，或先点「AI 生成分镜」生成。", true);
       prompt.focus();
       return;
     }
@@ -1127,26 +2226,44 @@
     try {
       if (!draftKey) draftKey = crypto.randomUUID();
       const images = [];
-      for (let index = 0; index < references.length; index++) {
-        showNotice("正在准备图片 " + (index + 1) + " / " + references.length + "…");
-        images.push(await upload(references[index]));
+      for (let i = 0; i < references.length; i++) {
+        showNotice("正在上传参考图 " + (i + 1) + " / " + references.length + "…");
+        images.push(await uploadAsset(references[i], "image"));
       }
-      showNotice("正在提交任务…");
+      const refVideoRefs = [];
+      for (let i = 0; i < refVideos.length; i++) {
+        showNotice("正在上传参考视频 " + (i + 1) + " / " + refVideos.length + "…");
+        refVideoRefs.push(await uploadAsset(refVideos[i], "video"));
+      }
+      const refAudioRefs = [];
+      for (let i = 0; i < refAudios.length; i++) {
+        showNotice("正在上传参考音频 " + (i + 1) + " / " + refAudios.length + "…");
+        refAudioRefs.push(await uploadAsset(refAudios[i], "audio"));
+      }
+      showNotice("正在提交 H3 视频任务…");
       const payload = { preset: presetInput.value, prompt: text, images };
-      const data = await post("/jobs", { ...payload, idempotencyKey: draftKey });
-      updateJob(data, payload);
+      if (!secondsField.hidden && Number(optSeconds.value) > 0) payload.seconds = Number(optSeconds.value);
+      if (refVideoRefs.length) payload.ref_videos = refVideoRefs;
+      if (refAudioRefs.length) payload.ref_audios = refAudioRefs;
+      const charName = storyContext?.character?.name || currentCharacterName();
+      const data = await post("/jobs", {
+        ...payload,
+        idempotencyKey: draftKey,
+        ...(charName ? { characterName: charName } : {})
+      });
+      updateJob(data, payload, charName);
       if (data.job.status === "done" && status?.r2Enabled) {
         void request("/jobs/" + data.job.id).then((result) => {
           if (!localJobs.has(data.job.id) || jobActions.has(data.job.id)) return;
-          updateJob(result);
+          updateJob(result, null, charName);
           renderLibrary();
         }).catch(() => {});
       }
       resetDraftKey();
       renderLibrary();
       if (dialog.open) selectTab("library");
-      showNotice("任务已提交。");
-      schedulePoll();
+      showNotice("任务已提交，正在后台生成。");
+      schedulePoll(2500);
     } catch (error) {
       showNotice(error.message, true);
     } finally {
@@ -1155,20 +2272,25 @@
     }
   });
 
-  function populateComposer(text, refs, preset, source, { context = null, avatar = null } = {}) {
+  function populateComposer(text, refs, preset, source, { context = null, avatar = null, userAvatar = null, excerpt = "" } = {}) {
     openDrawer("compose", source);
     if (submitting) {
-      showNotice("请等待当前任务提交。");
+      showNotice("请等待当前任务提交完成。");
       return;
     }
     stopCompilation();
     removeReferences();
+    clearExtraMedia();
     if (preset && presetChoices.some((item) => item.name === preset)) presetInput.value = preset;
     preferredPreset = preset || presetInput.value;
     prompt.value = text || "";
     promptEdited();
     storyContext = context;
+    lockedExcerpt = excerpt || "";
     optionalAvatar = avatar;
+    optionalUserAvatar = userAvatar;
+    includePrev.checked = false;
+    focusNote.value = "";
     const limit = referenceLimit();
     references = refs.slice(0, limit);
     renderComposer();
@@ -1176,7 +2298,7 @@
   }
 
   function recompose(job, source) {
-    const refs = (job.input?.images || []).map((uploaded) => ({ uploaded }));
+    const refs = (job.input?.images || []).map((uploaded) => ({ uploaded, role: "构图插图", label: "构图插图" }));
     populateComposer(job.input?.prompt ?? job.prompt, refs, job.input?.preset || job.preset, source);
   }
 
@@ -1196,9 +2318,10 @@
         writeHistory();
         showNotice("已删除。");
       } else {
-        const data = await post("/jobs/" + job.id + "/" + action, {});
-        updateJob(data);
-        showNotice(action === "persist" ? "已保存到 R2。" : "取消请求已处理。");
+        const body = action === "persist" && job.characterName ? { characterName: job.characterName } : {};
+        const data = await post("/jobs/" + job.id + "/" + action, body);
+        updateJob(data, null, job.characterName);
+        showNotice(action === "persist" ? "已保存到 R2。" : "已取消该任务。");
       }
     } catch (error) {
       showNotice(error.message, true);
@@ -1212,14 +2335,18 @@
   function jobCard(job) {
     const card = element("article", "job");
     const heading = element("div", "job-heading");
+    const meta = element("div", "job-meta");
     const name = presetChoices.find((item) => item.name === job.preset)?.label || job.preset || "视频任务";
-    const labels = { pending: "排队中", running: "生成中", done: "已完成", failed: "生成失败", cancelled: "已取消", expired: "已过期" };
-    const state = job.persisted ? "已存 R2" : labels[job.status] || "状态未知";
-    heading.append(element("h3", "", name), element("span", "state " + (job.status === "failed" ? "error" : ""), state));
+    meta.append(element("h3", "", name));
+    if (job.characterName) meta.append(element("span", "char-tag", job.characterName));
+    const labels = { pending: "排队中", running: "生成中", done: "已完成", failed: "失败", cancelled: "已取消", expired: "已过期" };
+    const stateText = job.persisted ? "已存 R2" : labels[job.status] || "状态未知";
+    const stateClass = job.status === "failed" ? "state error" : (job.persisted || job.status === "done") ? "state ok" : "state";
+    heading.append(meta, element("span", stateClass, stateText));
     card.append(heading);
     if (job.prompt) card.append(element("p", "job-prompt", job.prompt));
     if (job.progress && active(job)) card.append(element("p", "hint", job.progress));
-    if (job.error && job.status === "failed") card.append(element("p", "error", job.error));
+    if (job.error && job.status === "failed") card.append(element("p", "error-text", job.error));
     if (job.hasVideo) {
       const video = document.createElement("video");
       video.controls = true;
@@ -1244,36 +2371,59 @@
       }, { once: true });
       card.append(video);
     }
-    const actions = element("div", "actions");
-    const actionButton = (label, action) => {
-      const button = element("button", "secondary", label);
+    const actions = element("div", "row");
+    const actionButton = (label, cls, action) => {
+      const button = element("button", "btn sm " + cls, label);
       button.type = "button";
       button.disabled = jobActions.has(job.id);
       button.addEventListener("click", () => action(button));
       actions.append(button);
     };
     if (job.hasVideo) {
-      const link = element("a", "secondary", "下载到本地");
+      const link = element("a", "btn sm", "下载");
       link.href = mediaPath(job.id) + "?kind=video&download=1";
       link.download = "";
       actions.append(link);
-      if (status?.r2Enabled && !job.persisted) actionButton("存到 R2", () => runJobAction(job, "persist"));
+      if (status?.r2Enabled && !job.persisted) actionButton("存到 R2", "soft", () => runJobAction(job, "persist"));
     }
-    if (active(job)) actionButton("取消", () => runJobAction(job, "cancel"));
-    actionButton("再来一条", (button) => recompose(job, button));
-    actionButton("删除", () => runJobAction(job, "delete"));
+    if (active(job)) actionButton("取消", "danger", () => runJobAction(job, "cancel"));
+    actionButton("再来一条", "", (button) => recompose(job, button));
+    actionButton("删除", "danger", () => runJobAction(job, "delete"));
     card.append(actions);
     return card;
   }
 
   function renderLibrary() {
-    const entries = new Map(localJobs);
-    for (const [id, shared] of libraryJobs) entries.set(id, { ...entries.get(id), ...shared });
-    const running = Array.from(entries.values()).filter(active).length;
-    badge.textContent = String(running);
-    badge.hidden = !running;
-    trigger.setAttribute("aria-label", running ? "H3 视频，" + running + " 个进行中的任务" : "H3 视频");
-    $("#empty").hidden = entries.size > 0;
+    if (!host.isConnected) return;
+    const entries = new Map();
+    for (const [id, job] of localJobs) {
+      if (!libraryFilterChar || active(job) || job.characterName === libraryFilterChar) entries.set(id, job);
+    }
+    for (const [id, shared] of libraryJobs) {
+      if (!libraryFilterChar || shared.characterName === libraryFilterChar) {
+        entries.set(id, { ...entries.get(id), ...shared });
+      }
+    }
+    const running = Array.from(localJobs.values()).filter(active).length;
+    tabBadge.textContent = String(running);
+    tabBadge.hidden = !running;
+    if (typeof window.RPH_H3_SET_BADGE === "function") window.RPH_H3_SET_BADGE(running);
+    else {
+      for (const el of document.querySelectorAll(".magic-h3-badge")) {
+        el.textContent = running > 0 ? String(running) : "";
+        el.hidden = running <= 0;
+      }
+    }
+
+    const emptyEl = $("#empty");
+    emptyEl.hidden = entries.size > 0;
+    if (!entries.size && libraryFilterChar && libraryHasMore) {
+      emptyEl.textContent = "最近一批归档中暂无「" + libraryFilterChar + "」的成片，可点下方继续扫描更早记录。";
+    } else {
+      emptyEl.textContent = "这里会显示进行中的任务和已保存的成片。";
+    }
+    loadMoreBtn.textContent = libraryFilterChar ? "继续查找该角色更早成片" : "加载更多成片";
+    loadMoreBtn.hidden = !libraryHasMore;
 
     const container = $("#jobs");
     for (const [id, item] of rendered) {
@@ -1285,7 +2435,11 @@
       }
     }
     let position = container.firstChild;
-    for (const job of Array.from(entries.values()).sort((a, b) => b.id - a.id)) {
+    const sorted = Array.from(entries.values()).sort((a, b) => {
+      if (active(a) !== active(b)) return active(a) ? -1 : 1;
+      return b.id - a.id;
+    });
+    for (const job of sorted) {
       const label = presetChoices.find((item) => item.name === job.preset)?.label;
       const key = JSON.stringify([job, label, jobActions.has(job.id), status?.r2Enabled]);
       let item = rendered.get(job.id);
@@ -1314,126 +2468,510 @@
     }
   }
 
-  function imageRef(image, label) {
-    const source = image.currentSrc || image.getAttribute("src");
+  // ---- RP-Hub 剧情抓取、DOM 原生注入、h3video### 卡片水合与划词拍片 ----
+
+  function normalizeImageUrl(source, role) {
     if (!source) return null;
     try {
       const url = new URL(source, location.href);
-      return url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "https:" ||
-        url.origin === location.origin ? { url: url.href, label } : null;
+      return url.protocol === "data:" || url.protocol === "blob:" || url.protocol === "https:" || url.origin === location.origin
+        ? { url: url.href, role, label: role }
+        : null;
     } catch { return null; }
   }
 
+  function imageRef(image, role) {
+    return normalizeImageUrl(image?.currentSrc || image?.getAttribute?.("src"), role);
+  }
+
   function messageScope(source) {
-    const shell = source.closest(".centered-message-shell");
+    const a = getAnchors();
+    const shell = source.closest(a.msgShell);
     if (shell) return shell;
     let scope = null;
     for (let node = source.parentElement; node && node !== document.body; node = node.parentElement) {
-      const bars = node.querySelectorAll(".message-action-bar").length;
+      const bars = node.querySelectorAll(a.msgBar).length;
       if (bars > 1) break;
       if (bars === 1) scope = node;
     }
     return scope;
   }
 
-  function storyText(scope) {
-    return Array.from(scope.querySelectorAll(".markdown-body"))
-      .filter((node) => !node.closest(".native-thinking-wrapper"))
+  function domStoryText(scope) {
+    const a = getAnchors();
+    const raw = Array.from(scope.querySelectorAll(a.msgBody))
+      .filter((node) => !node.closest(a.msgThinking))
       .map((node) => {
-        if (node.querySelector(".native-thinking-wrapper")) {
-          const copy = node.cloneNode(true);
-          for (const thinking of copy.querySelectorAll(".native-thinking-wrapper")) thinking.remove();
-          return copy.textContent.trim();
-        }
-        return (node.innerText || node.textContent || "").trim();
+        const copy = node.cloneNode(true);
+        for (const junk of copy.querySelectorAll(a.msgThinking + ", .magic-h3-inline-card, .generated-image-card, [data-rph-h3-btn], details")) junk.remove();
+        return (copy.innerText || copy.textContent || "").trim();
       })
       .filter(Boolean).join("\n\n");
+    return cleanRpText(raw);
   }
 
-  function precedingStory(scope) {
-    const texts = [];
-    // RP-Hub wraps each shell in a separate chat row. Some layouts use sibling shells directly.
-    const row = scope.closest("[data-chat-index]");
+  function domPreceding(scope) {
+    const a = getAnchors();
+    const items = [];
+    const row = scope.closest(a.row);
     for (const start of row && row !== scope ? [scope, row] : [scope]) {
-      for (let prev = start.previousElementSibling; prev && texts.length < 2; prev = prev.previousElementSibling) {
-        const shell = prev.matches(".centered-message-shell") ? prev : prev.querySelector(".centered-message-shell");
+      for (let prev = start.previousElementSibling; prev && items.length < 2; prev = prev.previousElementSibling) {
+        const shell = prev.matches(a.msgShell) ? prev : prev.querySelector(a.msgShell);
         if (!shell) continue;
-        const text = storyText(shell.querySelector(".msg-bubble-glass") || shell)
-          .replace(/\s+/g, " ").slice(0, 400).trimEnd();
-        if (text) texts.unshift(text);
+        const text = domStoryText(shell.querySelector(a.msgBubble) || shell).replace(/\s+/g, " ").slice(0, 420).trimEnd();
+        if (text) {
+          const isSelf = Boolean(shell.querySelector(".msg-bubble--self"));
+          items.unshift({ role: isSelf ? "user" : "assistant", speaker: isSelf ? "用户" : (currentCharacterName() || "角色"), text });
+        }
       }
     }
-    return texts;
+    return items;
   }
 
   function messageInputs(source) {
+    const a = getAnchors();
     const scope = messageScope(source);
-    if (!scope) return { context: null, refs: [], avatar: null };
-    const content = scope.querySelector(".msg-bubble-glass") || scope;
+    if (!scope) return { context: null, refs: [], avatar: null, userAvatar: null };
+    const content = scope.querySelector(a.msgBubble) || scope;
     const refs = new Map();
-    for (const image of content.querySelectorAll(".generated-image-card img, .has-user-images img, .markdown-body img")) {
-      if (image.closest(".native-thinking-wrapper")) continue;
-      const ref = imageRef(image, image.closest(".generated-image-card") ? "插图" : "消息图");
-      if (ref && (!refs.has(ref.url) || ref.label === "插图")) refs.set(ref.url, ref);
+    for (const image of content.querySelectorAll(".generated-image-card img, .has-user-images img, " + a.msgBody + " img")) {
+      if (image.closest(a.msgThinking)) continue;
+      const role = image.closest(".generated-image-card") ? "构图插图" : "场景环境";
+      const ref = imageRef(image, role);
+      if (ref && (!refs.has(ref.url) || role === "构图插图")) refs.set(ref.url, ref);
     }
-    const avatar = Array.from(scope.querySelectorAll("img.msg-avatar, .msg-avatar img"))
-      .filter((image) => !image.closest(".native-thinking-wrapper"))
-      .map((image) => imageRef(image, "角色头像")).find(Boolean) || null;
+
+    const domAvatar = Array.from(scope.querySelectorAll("img" + a.msgAvatar + ", " + a.msgAvatar + " img"))
+      .filter((img) => !img.closest(a.msgThinking))
+      .map((img) => imageRef(img, "人物外观")).find(Boolean) || null;
+
+    const row = scope.closest(a.row);
+    const msgIdx = row ? Number(row.dataset.chatIndex) : NaN;
+    let vueScene = null;
+    try {
+      const api = typeof RPHubExternal !== "undefined" ? RPHubExternal?.h3Context : null;
+      if (api) vueScene = Number.isInteger(msgIdx) ? api.scene(msgIdx) : { character: api.character(), user: api.user(), current: null, preceding: [] };
+    } catch {}
+
+    const charAvatar = domAvatar || (vueScene?.character?.avatar ? normalizeImageUrl(vueScene.character.avatar, "人物外观") : null);
+    const userAvatar = vueScene?.user?.avatar ? normalizeImageUrl(vueScene.user.avatar, "人物外观") : null;
+
+    const domIsSelf = Boolean(scope.querySelector(".msg-bubble--self"));
+    const currentIsSelf = vueScene?.current ? Boolean(vueScene.current.isSelf) : domIsSelf;
+    const text = vueScene?.current?.content ? cleanRpText(vueScene.current.content) : domStoryText(content);
+    const preceding = vueScene?.preceding?.length
+      ? vueScene.preceding.map((m) => ({ role: m.role, speaker: m.speaker, text: cleanRpText(m.content).slice(0, 420) })).filter((m) => m.text)
+      : domPreceding(scope);
+    const lastPrev = preceding.at(-1);
+    const prevUserTurn = (!currentIsSelf && lastPrev?.role === "user") ? lastPrev : null;
+
     return {
-      context: { text: storyText(content), preceding: precedingStory(scope) },
+      context: {
+        text,
+        speaker: vueScene?.current?.speaker || (currentIsSelf ? "用户" : (currentCharacterName() || "角色")),
+        character: vueScene?.character || null,
+        user: vueScene?.user || null,
+        preceding,
+        prevUserTurn
+      },
       refs: Array.from(refs.values()),
-      avatar,
+      avatar: charAvatar,
+      userAvatar
     };
   }
 
-  function injectButton(target) {
-    if (target.closest(".native-thinking-wrapper")) return;
-    const kind = target.matches(".message-action-bar") ? "msg" : "img";
-    if (Array.from(target.children).some((child) => child.getAttribute("data-rph-h3-btn") === kind)) return;
-    const mount = document.createElement("span");
-    mount.setAttribute("data-rph-h3-btn", kind);
-    const shadow = mount.attachShadow({ mode: "open" });
-    const style = element("style", "", INLINE_STYLES);
-    const button = element("button", "", kind === "msg" ? "🎬" : "🎬 动起来");
+  function syncImgButtonVisibility(card, button) {
+    const img = card.querySelector("img");
+    const hasSrc = Boolean(img && (img.currentSrc || img.getAttribute("src")));
+    const broken = Boolean(img && img.dataset?.rphH3Broken === "1");
+    const busy = card.classList.contains("is-generating") || card.classList.contains("is-rerolling");
+    button.hidden = !hasSrc || broken || busy;
+  }
+
+  function injectMsgOrImgButton(target) {
+    const a = getAnchors();
+    if (target.closest(a.msgThinking)) return;
+    const kind = target.matches(a.msgBar) ? "msg" : "img";
+    if (Array.from(target.children).some((child) => child.getAttribute("data-rph-h3-btn") === kind)) {
+      if (kind === "img") {
+        const existing = target.querySelector(':scope > [data-rph-h3-btn="img"]');
+        if (existing) syncImgButtonVisibility(target, existing);
+      }
+      return;
+    }
+    const button = document.createElement("button");
     button.type = "button";
-    button.setAttribute("aria-label", kind === "msg" ? "用这条消息生成 H3 视频" : "用这张图生成 H3 视频");
+    button.setAttribute("data-rph-h3-btn", kind);
+    if (kind === "msg") {
+      button.className = "message-action-button magic-h3-msg-btn";
+      button.title = "用这条剧情生成 H3 视频";
+      button.setAttribute("aria-label", "用这条消息生成 H3 视频");
+      button.innerHTML = FILM_ICON_SVG;
+    } else {
+      button.className = "magic-h3-img-btn";
+      button.title = "用这张插图生成 H3 视频";
+      button.setAttribute("aria-label", "用这张图生成 H3 视频");
+      button.innerHTML = FILM_ICON_SVG + "<span>动起来</span>";
+      syncImgButtonVisibility(target, button);
+      const img = target.querySelector("img");
+      if (img) {
+        img.addEventListener("load", () => {
+          delete img.dataset.rphH3Broken;
+          syncImgButtonVisibility(target, button);
+        });
+        img.addEventListener("error", () => {
+          img.dataset.rphH3Broken = "1";
+          syncImgButtonVisibility(target, button);
+        });
+      }
+    }
     button.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (isSiteLocked()) return;
       if (kind === "msg") {
-        const { context, refs, avatar } = messageInputs(target);
-        populateComposer(context?.text, refs.length || !avatar ? refs : [avatar], "", button, {
-          context, avatar: refs.length ? avatar : null,
+        const { context, refs, avatar, userAvatar } = messageInputs(target);
+        populateComposer(context?.text || "", refs.length || !avatar ? refs : [{ ...avatar }], "", button, {
+          context,
+          avatar,
+          userAvatar
         });
       } else {
         const image = target.querySelector("img");
-        const ref = image && imageRef(image, "插图");
-        if (ref) populateComposer("@图片1 ", [ref], "", button, { context: messageInputs(target).context });
-        else {
+        const ref = image && imageRef(image, "构图插图");
+        const info = messageInputs(target);
+        if (ref) {
+          populateComposer("@图片1 ", [ref], "", button, {
+            context: info.context,
+            avatar: info.avatar,
+            userAvatar: info.userAvatar
+          });
+        } else {
           openDrawer("compose", button);
-          showNotice("这张图片还无法读取。", true);
+          showNotice("这张图片尚未加载完成，请稍后再试。", true);
         }
       }
     });
-    shadow.append(style, button);
-    target.append(mount);
+    target.append(button);
   }
 
-  const selector = ".message-action-bar, .generated-image-card";
-  const scan = (node) => {
-    if (node.matches(selector)) injectButton(node);
-    for (const target of node.querySelectorAll(selector)) injectButton(target);
-  };
-  scan(document.body);
-  new MutationObserver((records) => {
-    for (const record of records) {
-      if (record.target instanceof Element && record.target.matches(selector)) injectButton(record.target);
-      for (const node of record.addedNodes) {
-        if (node instanceof Element && !node.hasAttribute("data-rph-h3-btn")) scan(node);
+  function createInlineStoryboardCard(promptText) {
+    const card = document.createElement("div");
+    card.className = "magic-h3-inline-card";
+    card.setAttribute("data-rph-h3-card", "1");
+    const head = element("div", "magic-h3-inline-head");
+    const title = element("span", "magic-h3-inline-title");
+    title.innerHTML = FILM_ICON_SVG + "<span>本幕高光分镜</span>";
+    head.append(title, element("span", "magic-h3-inline-meta", "H3 视频"));
+    const preview = element("p", "magic-h3-inline-text", promptText);
+    const actions = element("div", "magic-h3-inline-actions");
+    const openBtn = element("button", "magic-h3-inline-btn is-primary", "打开工作台确认");
+    openBtn.type = "button";
+    openBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isSiteLocked()) return;
+      const { context, refs, avatar, userAvatar } = messageInputs(card);
+      const autoRefs = refs.length ? refs : (avatar ? [{ ...avatar }] : []);
+      populateComposer(promptText, autoRefs, "", openBtn, {
+        context,
+        avatar,
+        userAvatar
+      });
+      showNotice("已带入本幕高光分镜与参考图，确认无误即可点「生成视频」。");
+    });
+    actions.append(openBtn);
+    if (promptText.length > 90) {
+      const toggleBtn = element("button", "magic-h3-inline-btn", "展开全文");
+      toggleBtn.type = "button";
+      toggleBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const expanded = card.classList.toggle("is-expanded");
+        toggleBtn.textContent = expanded ? "收起" : "展开全文";
+      });
+      actions.append(toggleBtn);
+    }
+    card.append(head, preview, actions);
+    return card;
+  }
+
+  function hydrateInlineStoryboardCards(root) {
+    const a = getAnchors();
+    const bodies = root.matches?.(a.msgBody) ? [root] : Array.from(root.querySelectorAll?.(a.msgBody) || []);
+    const skipSel = "code, pre, .magic-h3-inline-card, .generated-image-card, " + a.msgThinking;
+    const blockSel = "p, li, blockquote, td, th, dd, dt, div";
+    for (const body of bodies) {
+      if (body.closest(a.msgThinking) || !body.textContent?.includes("h3video###")) continue;
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      const groups = new Map();
+      let node;
+      while ((node = walker.nextNode())) {
+        if (!node.nodeValue) continue;
+        const parent = node.parentElement;
+        if (!parent || parent.closest(skipSel)) continue;
+        const container = parent.closest(blockSel);
+        const key = container && body.contains(container) ? container : body;
+        let list = groups.get(key);
+        if (!list) { list = []; groups.set(key, list); }
+        list.push(node);
+      }
+      for (const textNodes of groups.values()) {
+        const segments = [];
+        let combined = "";
+        for (const textNode of textNodes) {
+          const start = combined.length;
+          combined += textNode.nodeValue;
+          segments.push({ node: textNode, start, end: combined.length });
+        }
+        if (!combined.includes("h3video###")) continue;
+        h3TagRe.lastIndex = 0;
+        const found = [];
+        let m;
+        while ((m = h3TagRe.exec(combined))) {
+          const promptText = m[1].trim();
+          if (promptText) found.push({ start: m.index, end: m.index + m[0].length, promptText });
+        }
+        if (!found.length) continue;
+        const locate = (offset, isEnd) => {
+          for (const seg of segments) {
+            if (isEnd ? (offset > seg.start && offset <= seg.end) : (offset >= seg.start && offset < seg.end)) {
+              return { node: seg.node, offset: offset - seg.start };
+            }
+          }
+          const lastSeg = segments.at(-1);
+          return { node: lastSeg.node, offset: lastSeg.end - lastSeg.start };
+        };
+        for (let i = found.length - 1; i >= 0; i--) {
+          const item = found[i];
+          const from = locate(item.start, false);
+          const to = locate(item.end, true);
+          if (!from.node.isConnected || !to.node.isConnected) continue;
+          const range = document.createRange();
+          range.setStart(from.node, from.offset);
+          range.setEnd(to.node, to.offset);
+          range.deleteContents();
+          range.insertNode(createInlineStoryboardCard(item.promptText));
+        }
       }
     }
-  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+  }
 
+  function closeStandaloneNav() {
+    try {
+      const vue = readLiveStandaloneVue();
+      if (typeof vue?.closeNavigation === "function") { vue.closeNavigation(); return; }
+    } catch {}
+    const backdrop = document.querySelector(".app-navigation-backdrop, .app-navigation-close");
+    if (typeof backdrop?.click === "function") backdrop.click();
+  }
+
+  // Fallback nav installer when rp-hub-v2.js adapter isn't mounted (e.g. standalone Worker or adapter failure).
+  function ensureFallbackNav() {
+    if (typeof RPHubExternal !== "undefined" && RPHubExternal?.h3Context) return;
+    const running = Array.from(localJobs.values()).filter(active).length;
+    const grids = document.querySelectorAll(".app-navigation-grid");
+    for (const grid of grids) {
+      let badgeEl = grid.querySelector(".magic-h3-nav .magic-h3-badge");
+      if (!grid.querySelector(".magic-h3-nav")) {
+        const items = [...grid.querySelectorAll(".app-navigation-item")];
+        const settingsBtn = items.find((el) => (el.textContent || "").includes("设置"));
+        if (!settingsBtn) continue;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "app-navigation-item magic-h3-nav";
+        btn.title = "H3 视频";
+        btn.setAttribute("aria-label", "H3 视频");
+        btn.innerHTML = '<span class="app-navigation-icon">' + FILM_ICON_SVG + '</span><span>H3 视频</span><span class="magic-h3-badge" hidden></span>';
+        btn.addEventListener("click", () => {
+          closeStandaloneNav();
+          openDrawer("compose", btn);
+        });
+        grid.insertBefore(btn, settingsBtn);
+        badgeEl = btn.querySelector(".magic-h3-badge");
+      }
+      if (badgeEl) {
+        badgeEl.textContent = running > 0 ? String(running) : "";
+        badgeEl.hidden = running <= 0;
+      }
+    }
+  }
+  document.addEventListener("click", (event) => {
+    if (!event.target?.closest?.(".app-nav-trigger")) return;
+    requestAnimationFrame(ensureFallbackNav);
+    setTimeout(ensureFallbackNav, 220);
+  }, true);
+
+  // 划词拍这段（Highlight-to-Film）
+  let selectionPill = null;
+  let selectionData = null;
+  let hideSelTimer = null;
+  let pillPointerActive = false;
+
+  function hideSelectionPill() {
+    clearTimeout(hideSelTimer);
+    hideSelTimer = null;
+    pillPointerActive = false;
+    if (selectionPill) selectionPill.hidden = true;
+    selectionData = null;
+  }
+
+  function ensureSelectionPill() {
+    if (selectionPill) return selectionPill;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "magic-h3-selection-pill";
+    btn.hidden = true;
+    btn.innerHTML = FILM_ICON_SVG + "<span>拍这段</span>";
+    const holdSelection = (e) => {
+      e.preventDefault();
+      pillPointerActive = true;
+      clearTimeout(hideSelTimer);
+    };
+    btn.addEventListener("mousedown", holdSelection);
+    btn.addEventListener("pointerdown", holdSelection);
+    btn.addEventListener("touchstart", holdSelection, { passive: false });
+    btn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const snapshot = selectionData;
+      hideSelectionPill();
+      if (!snapshot || isSiteLocked()) return;
+      const { text, anchorEl } = snapshot;
+      try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+      const { context, refs, avatar, userAvatar } = messageInputs(anchorEl);
+      const autoRefs = refs.length ? refs : (avatar ? [{ ...avatar }] : []);
+      populateComposer(text, autoRefs, "", anchorEl, {
+        context,
+        avatar,
+        userAvatar,
+        excerpt: text
+      });
+      showNotice("已锁定划选剧情片段，可直接点「AI 生成分镜」精准拍这一幕。");
+    });
+    document.body.append(btn);
+    selectionPill = btn;
+    return btn;
+  }
+
+  function extractCleanRangeText(range, anchors) {
+    const box = document.createElement("div");
+    box.append(range.cloneContents());
+    for (const junk of box.querySelectorAll(anchors.msgThinking + ", .magic-h3-inline-card, .generated-image-card, [data-rph-h3-btn], details")) {
+      junk.remove();
+    }
+    return cleanRpText(box.textContent || "");
+  }
+
+  function checkSelection() {
+    if (dialog.open || isSiteLocked()) { hideSelectionPill(); return; }
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) { hideSelectionPill(); return; }
+    const range = sel.getRangeAt(0);
+    const common = range.commonAncestorContainer;
+    const el = common.nodeType === 1 ? common : common.parentElement;
+    const a = getAnchors();
+    if (!el || !el.closest(a.msgBody) || el.closest(a.msgThinking) || el.closest(".magic-h3-inline-card")) {
+      hideSelectionPill();
+      return;
+    }
+    const rawText = extractCleanRangeText(range, a);
+    if (rawText.length < 6 || rawText.length > 1200) { hideSelectionPill(); return; }
+    const rect = range.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) { hideSelectionPill(); return; }
+    clearTimeout(hideSelTimer);
+    pillPointerActive = false;
+    const pill = ensureSelectionPill();
+    selectionData = { text: rawText, anchorEl: el };
+    const cx = Math.min(window.innerWidth - 64, Math.max(64, rect.left + rect.width / 2));
+    const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+    const placeBelow = coarse && rect.bottom + 52 < window.innerHeight;
+    if (placeBelow) {
+      pill.style.transform = "translate(-50%, 0)";
+      pill.style.top = Math.min(window.innerHeight - 44, rect.bottom + 10) + "px";
+    } else {
+      pill.style.transform = "translate(-50%, -100%)";
+      pill.style.top = Math.max(46, rect.top - 8) + "px";
+    }
+    pill.style.left = cx + "px";
+    pill.hidden = false;
+  }
+
+  let selTimer = null;
+  const scheduleSelectionCheck = () => {
+    clearTimeout(selTimer);
+    selTimer = setTimeout(checkSelection, 90);
+  };
+  document.addEventListener("mouseup", scheduleSelectionCheck);
+  document.addEventListener("touchend", scheduleSelectionCheck);
+  document.addEventListener("selectionchange", () => {
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed) {
+      if (pillPointerActive) return;
+      clearTimeout(hideSelTimer);
+      hideSelTimer = setTimeout(() => {
+        if (!pillPointerActive) hideSelectionPill();
+      }, 160);
+    }
+  });
+  window.addEventListener("scroll", hideSelectionPill, true);
+
+  function scanDom(node) {
+    if (!(node instanceof Element)) return;
+    const a = getAnchors();
+    const sel = a.msgBar + ", " + a.card;
+    if (node.matches(sel)) injectMsgOrImgButton(node);
+    for (const target of node.querySelectorAll(sel)) injectMsgOrImgButton(target);
+    hydrateInlineStoryboardCards(node);
+    ensureFallbackNav();
+  }
+
+  scanDom(document.body);
+  new MutationObserver((records) => {
+    const a = getAnchors();
+    const sel = a.msgBar + ", " + a.card;
+    const bodiesToHydrate = new Set();
+    let lockSeen = false;
+    for (const record of records) {
+      if (record.type === "attributes" && record.target instanceof Element) {
+        if (record.target.classList.contains("rp-sync-lock")) lockSeen = true;
+        if (record.target.matches(sel)) injectMsgOrImgButton(record.target);
+        else if (record.attributeName === "src") {
+          delete record.target.dataset?.rphH3Broken;
+          const imgCard = record.target.closest?.(a.card);
+          if (imgCard) injectMsgOrImgButton(imgCard);
+        }
+        continue;
+      }
+      let addedRelevant = false;
+      for (const node of record.addedNodes) {
+        if (node instanceof Element) {
+          if (node.classList.contains("rp-sync-lock") || node.querySelector?.(".rp-sync-lock")) lockSeen = true;
+          if (!node.hasAttribute("data-rph-h3-btn") && !node.hasAttribute("data-rph-h3-card") && node !== selectionPill) {
+            addedRelevant = true;
+            scanDom(node);
+          }
+        } else if (node.nodeType === Node.TEXT_NODE && node.nodeValue?.includes("h3video###")) {
+          addedRelevant = true;
+        }
+      }
+      if (addedRelevant && record.target instanceof Element) {
+        const msgBody = record.target.closest?.(a.msgBody);
+        if (msgBody && !msgBody.closest(a.msgThinking) && !msgBody.closest(".magic-h3-inline-card") &&
+            msgBody.textContent?.includes("h3video###")) {
+          bodiesToHydrate.add(msgBody);
+        }
+      }
+    }
+    for (const body of bodiesToHydrate) hydrateInlineStoryboardCards(body);
+    if (lockSeen && isSiteLocked()) {
+      hideSelectionPill();
+      if (dialog.open) dialog.close();
+    }
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "src"] });
+
+  loadPrefs();
+  loadCachedPresets();
   loadHistory();
   renderComposer();
   renderLibrary();

@@ -228,7 +228,7 @@ input:focus{border-color:var(--blue); box-shadow:0 0 0 3.5px rgba(0,122,255,.25)
       <span class="l yellow"><svg viewBox="0 0 8 8" fill="none" stroke-width="1.2" stroke-linecap="round"><path d="M1.2 4h5.6"/></svg></span>
       <span class="l green"><svg viewBox="0 0 8 8" fill="none" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"><path d="M1.2 4.6L4.6 1.2M4.6 1.2H2.4M4.6 1.2v2.2M6.8 3.4L3.4 6.8m0 0h2.2M3.4 6.8V4.6"/></svg></span>
     </div>
-    <div class="tb-title">RP-Hub 部署器</div>
+    <div class="tb-title">RP-Hub + H3 视频部署器</div>
   </div>
 
   <div class="mainnav">
@@ -344,9 +344,9 @@ input:focus{border-color:var(--blue); box-shadow:0 0 0 3.5px rgba(0,122,255,.25)
 
 <script>
 'use strict';
-// 部署你的 Worker 后，把地址填到这里，例如 'https://rp-deploy.xxx.workers.dev'
-// 也可以临时用 ?worker=https://... 覆盖（便于测试）
-const DEFAULT_WORKER = 'https://x.zhaoyang.de5.net';
+// 部署本仓库 deployer/worker.js 为你的 Cloudflare Worker 后，把地址填到这里，例如 'https://rp-deploy.xxx.workers.dev'
+// 也可以直接用 ?worker=https://... 覆盖（便于切换自建部署器）
+const DEFAULT_WORKER = '';
 const WORKER = (new URLSearchParams(location.search).get('worker') || DEFAULT_WORKER).replace(/\/+$/, '');
 
 const $ = id => document.getElementById(id);

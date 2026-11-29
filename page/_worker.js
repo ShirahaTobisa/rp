@@ -27,7 +27,7 @@ const hash = async text => Array.from(new Uint8Array(await crypto.subtle.digest(
 const authorized = (request, env) => !env.RP_SYNC_PASSWORD || request.headers.get('x-rp-sync-password') === env.RP_SYNC_PASSWORD;
 const background = (ctx, promise) => ctx.waitUntil(Promise.resolve(promise).catch(() => {}));
 function state(env) {
-    if (!stateByEnv.has(env)) stateByEnv.set(env, { config: null, adapter: null, models: new Map(), configSaved: null, adapterSaved: null });
+    if (!stateByEnv.has(env)) stateByEnv.set(env, { config: null, adapter: null, models: new Map(), h3Presets: new Map(), configSaved: null, adapterSaved: null });
     return stateByEnv.get(env);
 }
 async function read(message, limit, text = false) {
@@ -486,10 +486,11 @@ async function proxy(request, env, ctx, url) {
         } })
         .transform(new Response(response.body, { status: response.status, headers: h }));
 }
-// H3 视频认证。媒体标签和下载链接依靠同源 Cookie。
-const H3_ADDON_VERSION = '1.1.0';
+// H3 视频认证。媒体标签和下载链接依靠同源 HttpOnly Cookie。
+const H3_ADDON_VERSION = '2.0.0';
 const H3_AUTH_COOKIE = '__h3_auth';
 const H3_COOKIE_AGE = 30 * 24 * 60 * 60;
+const H3_PRESET_CACHE_MS = 60_000;
 async function constantTimeEqual(a, b) {
     const [hashA, hashB] = await Promise.all([a, b].map(value => crypto.subtle.digest('SHA-256', encoder.encode(value))));
     return crypto.subtle.timingSafeEqual(hashA, hashB);
@@ -518,18 +519,24 @@ async function verifyAuthSessionToken(token, secret, origin) {
     return crypto.subtle.verify('HMAC', key, signature, encoder.encode(origin + '\n' + payload));
 }
 const H3_CARD_COOKIE = '__h3_card';
+const H3_BASE_COOKIE = '__h3_base';
+function h3Cookie(name, value, secure) {
+    return name + '=' + value + '; Path=/__h3; HttpOnly; SameSite=Lax; Max-Age=' +
+        (value ? H3_COOKIE_AGE : 0) + (secure ? '; Secure' : '');
+}
 function h3AuthCookie(token, secure) {
-    return H3_AUTH_COOKIE + '=' + token + '; Path=/__h3; HttpOnly; SameSite=Lax; Max-Age=' +
-        (token ? H3_COOKIE_AGE : 0) + (secure ? '; Secure' : '');
+    return h3Cookie(H3_AUTH_COOKIE, token || '', secure);
 }
 function h3CardCookie(card, secure) {
-    return H3_CARD_COOKIE + '=' + (card ? encodeURIComponent(card) : '') + '; Path=/__h3; HttpOnly; SameSite=Lax; Max-Age=' +
-        (card ? H3_COOKIE_AGE : 0) + (secure ? '; Secure' : '');
+    return h3Cookie(H3_CARD_COOKIE, card ? encodeURIComponent(card) : '', secure);
 }
-function readH3CardCookie(request) {
-    const cookie = request.headers.get('cookie')?.split(';').map(part => part.trim()).find(part => part.startsWith(H3_CARD_COOKIE + '='));
+function h3BaseCookie(base, secure) {
+    return h3Cookie(H3_BASE_COOKIE, base ? encodeURIComponent(base) : '', secure);
+}
+function readH3Cookie(request, name) {
+    const cookie = request.headers.get('cookie')?.split(';').map(part => part.trim()).find(part => part.startsWith(name + '='));
     if (!cookie) return '';
-    try { return decodeURIComponent(cookie.slice(H3_CARD_COOKIE.length + 1)).trim(); } catch { return ''; }
+    try { return decodeURIComponent(cookie.slice(name.length + 1)).trim(); } catch { return ''; }
 }
 async function h3Authorized(request, accessToken, origin) {
     if (!accessToken) return true;
@@ -793,24 +800,33 @@ function normalizeH3Presets(rawList) {
         ...otherList
     ];
 }
-async function fetchH3Presets(baseUrl, cardCode) {
-    const response = await fetch(apiUrl(baseUrl, "/presets"), {
+async function fetchH3Presets(baseUrl, cardCode, env, bypassCache = false, strict = false) {
+    const normalizedBase = normalizeH3BaseUrl(baseUrl);
+    const cacheMap = env ? state(env).h3Presets : null;
+    const cacheKey = cacheMap ? normalizedBase + ':' + await hash(cardCode) : '';
+    if (cacheMap && !bypassCache) {
+        const hit = cacheMap.get(cacheKey);
+        if (hit && hit.until > Date.now()) return hit.value;
+    }
+    const response = await fetch(apiUrl(normalizedBase, "/presets"), {
         headers: authHeaders(cardCode),
         redirect: "manual",
         signal: AbortSignal.timeout(20_000)
     });
     const data = await readJsonOrThrow(response);
-    const rawList = Array.isArray(data.presets) ? data.presets : [];
-    if (rawList.length === 0) {
-        return {
-            presets: H3_DEFAULT_PRESETS,
-            source: "fallback"
-        };
+    if (strict && (!data || typeof data !== "object" || !Array.isArray(data.presets))) {
+        throw new H3ApiError(400, "invalid_base_url", "该地址未返回有效的 H3 预设列表，请核对接口地址");
     }
-    return {
-        presets: normalizeH3Presets(rawList),
-        source: "live"
-    };
+    const rawList = Array.isArray(data.presets) ? data.presets : [];
+    const result = rawList.length === 0
+        ? { presets: H3_DEFAULT_PRESETS, source: "fallback" }
+        : { presets: normalizeH3Presets(rawList), source: "live" };
+    if (cacheMap) {
+        for (const [k, entry] of cacheMap) if (entry.until <= Date.now()) cacheMap.delete(k);
+        if (cacheMap.size >= 8) cacheMap.delete(cacheMap.keys().next().value);
+        cacheMap.set(cacheKey, { until: Date.now() + H3_PRESET_CACHE_MS, value: result });
+    }
+    return result;
 }
 async function uploadH3Asset(baseUrl, cardCode, input) {
     const maxBytes = H3_UPLOAD_MAX_BYTES[input.kind];
@@ -1273,10 +1289,11 @@ const H3_POSTER_LIMIT = 16 * 1024 ** 2;
 const H3_R2_PART_SIZE = 12 * 1024 ** 2;
 const h3Keys = id => {
     const prefix = H3_JOBS + id + '/';
-    return { video: prefix + 'video.mp4', poster: prefix + 'poster.webp', meta: prefix + 'meta.json', deleted: prefix + 'deleted' };
+    return { video: prefix + 'video.mp4', poster: prefix + 'poster.webp', meta: prefix + 'meta.json', ctx: prefix + 'ctx.json', deleted: prefix + 'deleted' };
 };
 const isH3Deleted = async (bucket, id) => Boolean(await bucket.head(h3Keys(id).deleted));
 const h3Deleted = () => new H3ApiError(404, 'job_deleted', '任务已删除');
+const cleanH3Character = value => typeof value === 'string' ? value.trim().slice(0, 96) : '';
 
 async function putH3Multipart(bucket, key, stream, contentType, limit) {
     const buffer = new Uint8Array(H3_R2_PART_SIZE);
@@ -1352,7 +1369,13 @@ async function readH3Meta(bucket, id) {
     }
 }
 
-async function persistH3Job(bucket, baseUrl, cardCode, job) {
+async function readH3Context(bucket, id) {
+    const obj = await bucket.get(h3Keys(id).ctx);
+    if (!obj) return null;
+    try { return await readJson(obj, 4096); } catch { return null; }
+}
+
+async function persistH3Job(bucket, baseUrl, cardCode, job, extraCharacter = '') {
     const { id } = job;
     const keys = h3Keys(id);
     if (await isH3Deleted(bucket, id)) throw h3Deleted();
@@ -1379,10 +1402,13 @@ async function persistH3Job(bucket, baseUrl, cardCode, job) {
             }
         }
 
+        const storedCtx = extraCharacter ? null : await readH3Context(bucket, id);
+        const characterName = cleanH3Character(extraCharacter || storedCtx?.characterName || '');
         const meta = {
             h3JobId: id,
             preset: (job.preset || job.workflow_id || 'standard').slice(0, 256),
             prompt: job.prompt.slice(0, 2000),
+            characterName,
             width: job.width,
             height: job.height,
             seconds: job.seconds,
@@ -1400,7 +1426,7 @@ async function persistH3Job(bucket, baseUrl, cardCode, job) {
     } finally {
         // 其他 isolate 也可能在删除之后才写完。保留墓碑并回收迟到的写入。
         if (await isH3Deleted(bucket, id)) {
-            await bucket.delete([keys.video, keys.poster, keys.meta]);
+            await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
             throw h3Deleted();
         }
     }
@@ -1409,26 +1435,69 @@ async function persistH3Job(bucket, baseUrl, cardCode, job) {
 async function deleteH3JobFromR2(bucket, id) {
     const keys = h3Keys(id);
     await bucket.put(keys.deleted, '1');
-    await bucket.delete([keys.video, keys.poster, keys.meta]);
+    await bucket.delete([keys.video, keys.poster, keys.meta, keys.ctx]);
 }
 
-async function listH3Library(bucket) {
-    const ids = [];
-    let cursor;
-    for (let page = 0; page < 5; page++) {
-        const listed = await list(bucket, H3_JOBS, cursor, 500);
+async function listH3Library(bucket, options = {}) {
+    const limit = Math.min(30, Math.max(1, Number.isSafeInteger(options.limit) ? options.limit : 20));
+    const afterCursor = Number.isSafeInteger(options.cursor) && options.cursor > 0 ? options.cursor : null;
+    const characterFilter = cleanH3Character(options.character || '');
+    const metaIds = new Set();
+    const deletedIds = new Set();
+    let listCursor;
+    for (let page = 0; page < 10; page++) {
+        const listed = await list(bucket, H3_JOBS, listCursor, 1000);
         for (const object of listed.objects) {
-            const match = /^rp-h3\/jobs\/([1-9]\d*)\/meta\.json$/.exec(object.key);
-            if (match && object.size && Number.isSafeInteger(Number(match[1]))) ids.push(Number(match[1]));
+            const match = /^rp-h3\/jobs\/([1-9]\d*)\/(meta\.json|deleted)$/.exec(object.key);
+            if (!match) continue;
+            const id = Number(match[1]);
+            if (!Number.isSafeInteger(id)) continue;
+            if (match[2] === 'deleted') deletedIds.add(id);
+            else if (object.size) metaIds.add(id);
         }
         if (!listed.truncated || !listed.cursor) break;
-        cursor = listed.cursor;
+        listCursor = listed.cursor;
     }
-    // 20 条 × 2 次读取，加上最多 5 页 list。
-    ids.sort((a, b) => b - a);
-    const jobs = await pool(ids.slice(0, 20), 5, async id =>
-        await isH3Deleted(bucket, id) ? null : readH3Meta(bucket, id));
-    return jobs.filter(Boolean);
+    const allIds = [...metaIds].filter(id => !deletedIds.has(id)).sort((a, b) => b - a);
+    const eligible = afterCursor ? allIds.filter(id => id < afterCursor) : allIds;
+    if (!characterFilter) {
+        const pageIds = eligible.slice(0, limit);
+        const items = (await pool(pageIds, 6, id => readH3Meta(bucket, id))).filter(Boolean);
+        const hasMore = eligible.length > limit;
+        return {
+            items,
+            totalCount: allIds.length,
+            hasMore,
+            nextCursor: hasMore && pageIds.length ? pageIds.at(-1) : null
+        };
+    }
+    // 角色筛选受免费版子请求上限约束，单次最多读取 35 条元数据并按扫描位返回游标。
+    const items = [];
+    let scanned = 0;
+    let lastScannedId = null;
+    const maxReads = 35;
+    for (let offset = 0; offset < eligible.length && items.length < limit && scanned < maxReads;) {
+        const batchSize = Math.min(6, limit - items.length + 2, maxReads - scanned, eligible.length - offset);
+        const batch = eligible.slice(offset, offset + batchSize);
+        offset += batch.length;
+        scanned += batch.length;
+        const metas = await pool(batch, 6, id => readH3Meta(bucket, id));
+        for (let i = 0; i < batch.length; i++) {
+            lastScannedId = batch[i];
+            const meta = metas[i];
+            if (meta && cleanH3Character(meta.characterName || '') === characterFilter) {
+                items.push(meta);
+                if (items.length >= limit) break;
+            }
+        }
+    }
+    const hasMore = Boolean(lastScannedId && eligible.some(id => id < lastScannedId));
+    return {
+        items,
+        totalCount: allIds.length,
+        hasMore,
+        nextCursor: hasMore ? lastScannedId : null
+    };
 }
 
 function h3ByteRanges(header, size) {
@@ -1668,6 +1737,7 @@ function h3JobDetails(job, meta) {
             status: 'done',
             preset: meta.preset,
             prompt: meta.prompt,
+            character_name: meta.characterName || '',
             width: meta.width,
             height: meta.height,
             seconds: meta.seconds,
@@ -1679,6 +1749,7 @@ function h3JobDetails(job, meta) {
     const mediaUrl = '/__h3/media/' + job.id;
     return {
         job, storage: meta ? 'r2' : 'upstream', persisted: Boolean(meta),
+        characterName: meta?.characterName || job.character_name || '',
         videoUrl: job.has_video ? mediaUrl + '?kind=video' : null,
         downloadUrl: job.has_video ? mediaUrl + '?kind=video&download=1' : null,
         posterUrl: job.has_poster ? mediaUrl + '?kind=poster' : null
@@ -1743,18 +1814,38 @@ function requireH3Card(card) {
     return card;
 }
 
+function validateUserH3BaseUrl(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    try {
+        const parsed = assertSafeExternalImageUrl(text);
+        if (parsed.search || parsed.hash) throw new Error();
+        return normalizeH3BaseUrl(parsed.href);
+    } catch {
+        throw new H3ApiError(400, 'invalid_base_url', 'H3 接口地址需为有效的公网 HTTPS 域名');
+    }
+}
+
 async function h3(request, env, ctx, url) {
     const { pathname: path, origin } = url;
     const { method } = request;
     const bucket = env.RP_SYNC_R2;
-    const h3Pass = String(env.H3_ACCESS_TOKEN || '').trim();
+    const h3Pass = String(env.H3_ACCESS_TOKEN || env.RP_SYNC_PASSWORD || '').trim();
     const envCard = String(env.H3_CARD_CODE || '').trim();
-    const headerCard = String(request.headers.get('x-h3-card-code') || '').trim();
-    const card = headerCard || readH3CardCookie(request) || envCard;
-    const redact = h3Redactor(env, card);
-    const reply = (value, status = 200, cookie) => {
-        const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
-        if (cookie) headers['set-cookie'] = cookie;
+    const cookieCard = readH3Cookie(request, H3_CARD_COOKIE);
+    const rawCookieBase = readH3Cookie(request, H3_BASE_COOKIE);
+    let cookieBase = '';
+    if (rawCookieBase) {
+        try { cookieBase = validateUserH3BaseUrl(rawCookieBase); } catch { cookieBase = ''; }
+    }
+    const card = cookieCard || envCard;
+    const cardSource = cookieCard ? 'local' : envCard ? 'server' : 'none';
+    let redact = h3Redactor(env, card);
+    const reply = (value, status = 200, cookies) => {
+        const headers = new Headers({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        for (const item of Array.isArray(cookies) ? cookies : cookies ? [cookies] : []) {
+            if (item) headers.append('set-cookie', item);
+        }
         const body = method === 'HEAD' ? null : JSON.stringify(value, (_, item) => typeof item === 'string' ? redact(item) : item);
         return new Response(body, { status, headers });
     };
@@ -1762,21 +1853,31 @@ async function h3(request, env, ctx, url) {
     try {
         const from = request.headers.get('origin');
         const fetchSite = request.headers.get('sec-fetch-site')?.toLowerCase() || '';
-        const trustedClient = fetchSite === 'same-origin' ||
-            request.headers.get('x-h3-client') === '1' ||
-            Boolean(request.headers.get('x-rp-sync-password'));
         if (method !== 'GET' && method !== 'HEAD' &&
-            (fetchSite === 'cross-site' || (from !== null && from !== origin && !trustedClient))) {
+            (fetchSite === 'cross-site' || (from !== null && from !== origin && fetchSite !== 'same-origin'))) {
             return errorReply(403, 'invalid_origin', '请从当前站点操作');
         }
+        const secure = url.protocol === 'https:';
+        const resolveDefaultBase = async () => normalizeH3BaseUrl(
+            String(env.H3_BASE_URL || '').trim() ||
+            (await config(env, ctx).catch(() => null))?.video?.h3?.base ||
+            DEFAULT_H3_BASE_URL
+        );
         if (method === 'GET' && path === '/__h3/api/status') {
+            const authed = await h3Authorized(request, h3Pass, origin);
+            const defaultBaseUrl = authed ? await resolveDefaultBase().catch(() => DEFAULT_H3_BASE_URL) : DEFAULT_H3_BASE_URL;
             return reply({
-                authRequired: Boolean(h3Pass), authenticated: await h3Authorized(request, h3Pass, origin),
-                cardConfigured: Boolean(card), serverCardConfigured: Boolean(envCard),
-                r2Enabled: Boolean(bucket), addonVersion: H3_ADDON_VERSION
+                authRequired: Boolean(h3Pass),
+                authenticated: authed,
+                cardConfigured: Boolean(card),
+                cardSource,
+                baseUrl: authed ? (cookieBase || defaultBaseUrl) : DEFAULT_H3_BASE_URL,
+                defaultBaseUrl,
+                serverCardConfigured: Boolean(envCard),
+                r2Enabled: Boolean(bucket),
+                addonVersion: H3_ADDON_VERSION
             });
         }
-        const secure = url.protocol === 'https:';
         if (method === 'POST' && path === '/__h3/api/auth') {
             if (!h3Pass) return reply({ authenticated: true });
             const { passphrase } = await readH3Json(request);
@@ -1790,22 +1891,77 @@ async function h3(request, env, ctx, url) {
             return reply({ authenticated: !h3Pass }, 200, h3AuthCookie('', secure));
         }
         if (!await h3Authorized(request, h3Pass, origin)) return errorReply(401, 'unauthorized', '请先输入访问口令');
-        if (method === 'POST' && path === '/__h3/api/card') {
-            const { cardCode } = await readH3Json(request);
-            if (typeof cardCode !== 'string') return errorReply(400, 'invalid_card', '卡密格式无效');
-            const trimmed = cardCode.trim();
-            if (trimmed.length > 512 || /[\r\n\0]/.test(trimmed)) return errorReply(400, 'invalid_card', '卡密格式无效');
-            return reply({ cardConfigured: Boolean(trimmed || envCard) }, 200, h3CardCookie(trimmed, secure));
+
+        const defaultBaseUrl = await resolveDefaultBase();
+        if ((path === '/__h3/api/config' || path === '/__h3/api/card') && (method === 'POST' || method === 'DELETE')) {
+            const body = method === 'DELETE' ? { clear: true } : await readH3Json(request);
+            const clearAll = method === 'DELETE' || body.clear === true ||
+                (body.cardCode === '' && (body.baseUrl === undefined || body.baseUrl === ''));
+            if (clearAll) {
+                return reply({
+                    ok: true,
+                    cardConfigured: Boolean(envCard),
+                    cardSource: envCard ? 'server' : 'none',
+                    baseUrl: defaultBaseUrl,
+                    defaultBaseUrl,
+                    serverCardConfigured: Boolean(envCard)
+                }, 200, [h3CardCookie('', secure), h3BaseCookie('', secure)]);
+            }
+            if (body.cardCode !== undefined && typeof body.cardCode !== 'string') {
+                return errorReply(400, 'invalid_card', '卡密格式无效');
+            }
+            if (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') {
+                return errorReply(400, 'invalid_base_url', '接口地址格式无效');
+            }
+            const nextCard = body.cardCode !== undefined ? body.cardCode.trim() : '';
+            if (nextCard && (nextCard.length > 512 || /[\r\n\0]/.test(nextCard))) {
+                return errorReply(400, 'invalid_card', '卡密格式无效');
+            }
+            const effectiveCard = nextCard || card;
+            if (!effectiveCard) return errorReply(400, 'invalid_card', '请填写 H3 卡密');
+            const validatedBase = body.baseUrl !== undefined ? validateUserH3BaseUrl(body.baseUrl) : cookieBase;
+            const effectiveBase = validatedBase || defaultBaseUrl;
+            redact = h3Redactor(env, effectiveCard);
+            let verified;
+            try {
+                verified = await fetchH3Presets(effectiveBase, effectiveCard, env, true, true);
+            } catch (error) {
+                if (error instanceof H3ApiError && error.code === 'h3_auth_failed') {
+                    return errorReply(400, 'invalid_card', 'H3 卡密无效或已过期，请核对后重试');
+                }
+                throw error;
+            }
+            const cookies = [];
+            if (nextCard) cookies.push(h3CardCookie(nextCard, secure));
+            cookies.push(h3BaseCookie(validatedBase && validatedBase !== defaultBaseUrl ? validatedBase : '', secure));
+            return reply({
+                ok: true,
+                cardConfigured: true,
+                cardSource: (nextCard || cookieCard) ? 'local' : 'server',
+                baseUrl: effectiveBase,
+                defaultBaseUrl,
+                serverCardConfigured: Boolean(envCard),
+                presets: verified.presets,
+                source: verified.source
+            }, 200, cookies);
         }
         if (method === 'GET' && path === '/__h3/api/library') {
-            return reply({ r2Enabled: Boolean(bucket), items: bucket ? await listH3Library(bucket) : [] });
+            if (!bucket) return reply({ r2Enabled: false, items: [], nextCursor: null, hasMore: false, totalCount: 0 });
+            const rawLimit = Number(url.searchParams.get('limit') || 20);
+            const rawCursor = Number(url.searchParams.get('cursor') || 0);
+            const character = url.searchParams.get('character') || '';
+            const page = await listH3Library(bucket, {
+                limit: Number.isSafeInteger(rawLimit) && rawLimit > 0 ? rawLimit : 20,
+                cursor: Number.isSafeInteger(rawCursor) && rawCursor > 0 ? rawCursor : null,
+                character
+            });
+            return reply({ r2Enabled: true, ...page });
         }
 
-        const base = card
-            ? String(env.H3_BASE_URL || '').trim() || (await config(env, ctx).catch(() => null))?.video?.h3?.base || DEFAULT_H3_BASE_URL
-            : DEFAULT_H3_BASE_URL;
+        const base = cookieBase || defaultBaseUrl;
         if (method === 'GET' && path === '/__h3/api/presets') {
-            return reply(await fetchH3Presets(base, requireH3Card(card)));
+            const fresh = url.searchParams.get('fresh') === '1';
+            return reply(await fetchH3Presets(base, requireH3Card(card), env, fresh));
         }
         if (method === 'POST' && path === '/__h3/api/uploads') {
             return reply(await uploadH3Reference(request, base, requireH3Card(card), origin));
@@ -1816,7 +1972,14 @@ async function h3(request, env, ctx, url) {
             if (key !== undefined && (typeof key !== 'string' || key && !/^[\x21-\x7E]{1,255}$/.test(key))) {
                 return errorReply(400, 'invalid_idempotency_key', '任务防重复标识无效');
             }
-            return reply(await createH3Job(base, requireH3Card(card), buildH3JobPayload(body), key || crypto.randomUUID()));
+            const characterName = cleanH3Character(body.characterName || '');
+            const created = await createH3Job(base, requireH3Card(card), buildH3JobPayload(body), key || crypto.randomUUID());
+            if (bucket && characterName) {
+                background(ctx, bucket.put(h3Keys(created.job.id).ctx, JSON.stringify({ characterName }), {
+                    httpMetadata: { contentType: 'application/json; charset=utf-8' }
+                }));
+            }
+            return reply({ ...created, characterName });
         }
 
         const jobPath = /^\/__h3\/api\/jobs\/([1-9]\d*)(?:\/(cancel|persist))?$/.exec(path);
@@ -1835,11 +1998,18 @@ async function h3(request, env, ctx, url) {
                 if (saved) return reply(h3JobDetails(normalizeJob({ id, status: 'done' }), saved));
                 const job = await getH3Job(base, requireH3Card(card), id);
                 if (job.status !== 'done' || !job.has_video) return errorReply(400, 'job_not_ready', '任务尚未生成可保存的成片');
-                return reply(h3JobDetails(job, await persistH3Job(bucket, base, card, job)));
+                const body = await readH3Json(request).catch(() => ({}));
+                return reply(h3JobDetails(job, await persistH3Job(bucket, base, card, job, cleanH3Character(body?.characterName || ''))));
             }
             if (method === 'DELETE' && !action) {
                 if (bucket) await deleteH3JobFromR2(bucket, id);
-                if (card || !bucket) await deleteH3Job(base, requireH3Card(card), id);
+                if (card || !bucket) {
+                    try {
+                        await deleteH3Job(base, requireH3Card(card), id);
+                    } catch (error) {
+                        if (!(bucket && error instanceof H3ApiError && error.code === 'h3_auth_failed')) throw error;
+                    }
+                }
                 return reply({ deleted: true });
             }
         }

@@ -123,7 +123,7 @@ function blake3Hex(input) {
 }
 /* blake3-end */
 
-const REPO_OWNER = 'cy-2-u';
+const REPO_OWNER = 'houssetkrier-collab';
 const REPO_REPO = 'rp';
 const REPO_BRANCH = 'main';
 const REPO_DIR = 'page';
@@ -146,7 +146,7 @@ const R2_BINDING = 'RP_SYNC_R2';
 const PASSWORD_VAR = 'RP_SYNC_PASSWORD';
 const API = 'https://api.cloudflare.com/client/v4';
 const RAW_BASE = `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_REPO}/${REPO_BRANCH}/${REPO_DIR}/`;
-const FRONTEND_URL = 'https://cy-2-u.github.io/rp/';
+const FRONTEND_URL = 'https://houssetkrier-collab.github.io/rp/';
 const REQUEST_MAX_BYTES = 4096;
 const CF_REQUEST_TIMEOUT_MS = 15 * 1000;
 const DEPLOY_POLL_DEADLINE_MS = 30 * 1000;

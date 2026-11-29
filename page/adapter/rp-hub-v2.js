@@ -6,7 +6,8 @@
         version: 'author-2026-11', root: '#app', storage: 'RPHubStorage',
         save: ['_memorySettingsSaveTimer', 'debouncedCharacterSave', 'debouncedSave', 'scheduleChatHistorySave'],
         card: '.generated-image-card[data-image-request]', row: '[data-chat-index]', reroll: '.generated-image-reroll', label: '.generated-image-progress-label',
-        user: '.app-navigation-user', nav: '.app-navigation-grid', settings: '沉浸模式', model: '生图版本', input: 'textarea.chat-input-scrollbar', chat: '.chat-view-root > .flex-1.overflow-y-auto'
+        user: '.app-navigation-user', nav: '.app-navigation-grid', settings: '沉浸模式', model: '生图版本', input: 'textarea.chat-input-scrollbar', chat: '.chat-view-root > .flex-1.overflow-y-auto',
+        msgBar: '.message-action-bar', msgShell: '.centered-message-shell', msgBubble: '.msg-bubble-glass', msgBody: '.markdown-body', msgThinking: '.native-thinking-wrapper', msgAvatar: '.msg-avatar'
     };
     let Vue;
     const hooks = new Map(), timers = new Map(), writes = new Set(), errors = new Map(), markers = new Set();
@@ -190,6 +191,29 @@
             '.magic-image-nav span{white-space:nowrap;overflow:hidden}',
             '.app-navigation-item.magic-image-nav{display:flex;align-items:center;gap:.65rem;width:100%;text-align:left}',
             '.app-navigation-item.magic-image-nav .magic-image-nav-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:1.5rem;height:1.5rem}',
+            '.magic-h3-badge{margin-left:auto;min-width:1.25rem;height:1.25rem;padding:0 5px;border-radius:999px;background:rgb(var(--primary-500,90 111 240));color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;line-height:1}',
+            '.magic-h3-badge[hidden]{display:none}',
+            '.magic-h3-msg-btn svg{width:0.9rem;height:0.9rem;display:block}',
+            '.magic-h3-img-btn{position:absolute;left:0.65rem;bottom:0.65rem;z-index:4;display:inline-flex;align-items:center;gap:4px;height:1.85rem;padding:0 0.6rem;border:1px solid rgba(255,255,255,.26);border-radius:999px;background:rgba(15,23,42,.58);color:#fff;font-size:12px;font-weight:600;line-height:1;cursor:pointer;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 2px 8px rgba(15,23,42,.28);transition:opacity .18s ease,transform .18s ease,background .18s ease}',
+            '.magic-h3-img-btn:hover{background:rgba(90,111,240,.88);transform:translateY(-1px)}',
+            '.magic-h3-img-btn:focus-visible{outline:2px solid rgb(var(--primary-400,123 143 248));outline-offset:2px}',
+            '.magic-h3-img-btn svg{width:13px;height:13px;flex:none}',
+            '.generated-image-card:is(.is-generating,.is-rerolling) .magic-h3-img-btn,.magic-h3-img-btn[hidden]{opacity:0;pointer-events:none;display:none}',
+            '.magic-h3-inline-card{margin:10px 0 4px;padding:10px 12px;border:1px solid var(--glass-edge,rgba(148,163,184,.3));border-radius:12px;background:rgb(var(--surface,255 255 255)/.78);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:rgb(var(--gray-800,43 43 54));font-size:13px;line-height:1.5;box-shadow:var(--shadow-1,0 2px 8px rgba(15,23,42,.08))}',
+            '.magic-h3-inline-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}',
+            '.magic-h3-inline-title{display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px;color:rgb(var(--primary-600,70 89 226))}',
+            '.magic-h3-inline-title svg{width:14px;height:14px;flex:none}',
+            '.magic-h3-inline-meta{font-size:11.5px;color:rgb(var(--gray-500,115 115 132))}',
+            '.magic-h3-inline-text{margin:0 0 8px;color:rgb(var(--gray-700,64 64 79));white-space:pre-wrap;word-break:break-word;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}',
+            '.magic-h3-inline-card.is-expanded .magic-h3-inline-text{display:block;-webkit-line-clamp:unset}',
+            '.magic-h3-inline-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}',
+            '.magic-h3-inline-btn{display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:4px 10px;border-radius:8px;border:1px solid rgb(var(--gray-200,228 228 234));background:rgb(var(--gray-50,247 247 249));color:rgb(var(--gray-700,64 64 79));font-size:12px;font-weight:600;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}',
+            '.magic-h3-inline-btn:hover{border-color:rgb(var(--primary-300,165 181 252));color:rgb(var(--primary-600,70 89 226))}',
+            '.magic-h3-inline-btn.is-primary{border-color:transparent;background:rgb(var(--primary-500,90 111 240));color:#fff}',
+            '.magic-h3-inline-btn.is-primary:hover{background:rgb(var(--primary-600,70 89 226));color:#fff}',
+            '.magic-h3-selection-pill{position:fixed;z-index:9400;display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:0 12px;border:1px solid rgba(90,111,240,.35);border-radius:999px;background:rgb(var(--surface,255 255 255)/.94);color:rgb(var(--primary-600,70 89 226));font-size:12.5px;font-weight:700;cursor:pointer;box-shadow:0 8px 24px rgba(15,23,42,.18);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transform:translate(-50%,-100%);transition:transform .14s ease,background .14s ease}',
+            '.magic-h3-selection-pill:hover{background:rgb(var(--primary-500,90 111 240));color:#fff}',
+            '.magic-h3-selection-pill svg{width:13px;height:13px;flex:none}',
             '.magic-fixed-image-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px}',
             '.magic-fixed-image-toggle input{accent-color:#4f46e5}',
             '.magic-scroll-button{position:absolute;left:50%;top:-2.75rem;z-index:30;display:none;width:2.25rem;height:2.25rem;padding:0;pointer-events:auto;align-items:center;justify-content:center;border:1px solid #e5e7eb;border-radius:999px;transform:translateX(-50%);background:rgba(255,255,255,.95);color:#6b7280;box-shadow:0 10px 15px -3px rgba(15,23,42,.12),0 4px 6px -4px rgba(15,23,42,.12);backdrop-filter:blur(12px);cursor:pointer;transition:all .15s}',
@@ -218,21 +242,48 @@
         actions.append(syncButton);
         userCard.append(actions);
     }
+    let h3BadgeCount = 0;
+    function syncH3Badges() {
+        for (const el of document.querySelectorAll('.magic-h3-badge')) {
+            el.textContent = h3BadgeCount > 0 ? String(h3BadgeCount) : '';
+            el.hidden = h3BadgeCount <= 0;
+        }
+    }
+    window.RPH_H3_SET_BADGE = count => {
+        h3BadgeCount = Math.max(0, Number(count) || 0);
+        syncH3Badges();
+    };
     function installImageNav() {
         const content = document.querySelector(UI.navContent);
         if (!content) return;
         const section = [...content.querySelectorAll(UI.navSection)].find(item => textOf(item.querySelector('h1,h2,h3,[role="heading"]') || item).includes(UI.navHeading));
         const grid = section?.querySelector(ANCHORS.nav);
-        if (!grid || grid.querySelector('.magic-image-nav')) return;
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'app-navigation-item magic-image-nav';
-        button.title = '图片管理';
-        button.setAttribute('aria-label', '图片管理');
-        button.innerHTML = '<span class="app-navigation-icon magic-image-nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm3 10 3-3 2 2 2-2 3 3M8 8h.01"></path></svg></span><span>图片管理</span>';
-        button.addEventListener('click', () => { location.href = '/image'; });
+        if (!grid) return;
         const settingsButton = [...grid.querySelectorAll('.app-navigation-item')].find(item => textOf(item).includes('设置'));
-        grid.insertBefore(button, settingsButton || null);
+        if (!grid.querySelector('.magic-image-nav')) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'app-navigation-item magic-image-nav';
+            button.title = '图片管理';
+            button.setAttribute('aria-label', '图片管理');
+            button.innerHTML = '<span class="app-navigation-icon magic-image-nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm3 10 3-3 2 2 2-2 3 3M8 8h.01"></path></svg></span><span>图片管理</span>';
+            button.addEventListener('click', () => { location.href = '/image'; });
+            grid.insertBefore(button, settingsButton || null);
+        }
+        if (!grid.querySelector('.magic-h3-nav')) {
+            const h3Btn = document.createElement('button');
+            h3Btn.type = 'button';
+            h3Btn.className = 'app-navigation-item magic-image-nav magic-h3-nav';
+            h3Btn.title = 'H3 视频';
+            h3Btn.setAttribute('aria-label', 'H3 视频');
+            h3Btn.innerHTML = '<span class="app-navigation-icon magic-image-nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5" stroke-width="1.8"></rect><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="m10 9.5 5 2.5-5 2.5v-5Z"></path></svg></span><span>H3 视频</span><span class="magic-h3-badge" hidden></span>';
+            h3Btn.addEventListener('click', () => {
+                try { state?.closeNavigation?.(); } catch { /* ignore */ }
+                window.RPH_H3_OPEN?.('compose', h3Btn);
+            });
+            grid.insertBefore(h3Btn, settingsButton || null);
+        }
+        syncH3Badges();
     }
     function installFixedImageSetting() {
         const labels = [...document.querySelectorAll('label')].filter(l => l.textContent.includes(ANCHORS.settings));
@@ -370,8 +421,144 @@
             if (result?.status === 'done' && current.autoImageGen !== false && latest?.characterId === current.characterId && latest.storyScopeId === current.storyScopeId && latest.message === current.message && current.message.content === original) { current.message.content = original.slice(0, match.index) + 'image###' + tags.join(', ') + '###' + original.slice(match.index + match[0].length); chatSave(); }
         } finally { b.disabled = false; }
     }, true);
+    const H3_PRESET_NAME = 'H3 视频分镜';
+    function summarizeCharacter(char) {
+        if (!char || typeof char !== 'object') return '';
+        const fields = [
+            ['外貌/设定', char.description],
+            ['性格', char.personality],
+            ['场景背景', char.scenario]
+        ];
+        const parts = [];
+        for (const [label, raw] of fields) {
+            const text = String(raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            if (text) parts.push(label + '：' + text.slice(0, 260));
+        }
+        return parts.join('\n').slice(0, 640);
+    }
+    function readCharacterProfile() {
+        const char = get('currentCharacter');
+        if (!char || typeof char !== 'object') return null;
+        return {
+            id: String(char.uuid || ''),
+            name: String(char.name || '').trim(),
+            avatar: String(get('currentCharacterAvatar') || char.avatar || '').trim(),
+            appearance: summarizeCharacter(char)
+        };
+    }
+    function readUserProfile() {
+        const u = get('user');
+        if (!u || typeof u !== 'object') return null;
+        const rawName = String(u.name || '').trim();
+        const name = rawName && !rawName.includes('请前往设置自定义') ? rawName : '';
+        return {
+            name,
+            description: String(u.description || '').replace(/\s+/g, ' ').trim().slice(0, 260),
+            avatar: String(u.avatar || '').trim(),
+            person: String(u.person || 'second')
+        };
+    }
+    function readLiveChatSettings() {
+        const s = get('settings');
+        if (!s || typeof s !== 'object') return null;
+        const providerId = String(s.apiProviderId || '').trim();
+        const provider = window.RPHubConfig?.apiProviderOptions?.find?.(p => p.id === providerId);
+        const apiUrl = String(
+            providerId === 'custom'
+                ? (s.customApiUrl || s.apiUrl || '')
+                : (s.apiUrl || provider?.apiUrl || s.customApiUrl || '')
+        ).trim();
+        const apiKey = String(s.apiKey || s.apiProviderKeys?.[providerId] || '').trim();
+        return {
+            apiUrl,
+            apiKey,
+            model: String(s.model || s.qualityModel || '').trim(),
+            fastModel: String(s.fastModel || s.balancedModel || '').trim(),
+            apiProviderId: providerId
+        };
+    }
+    function readScene(messageIndex) {
+        const history = get('chatHistory');
+        const character = readCharacterProfile();
+        const userProfile = readUserProfile();
+        if (!Array.isArray(history) || !Number.isInteger(messageIndex) || !history[messageIndex]) {
+            return { character, user: userProfile, current: null, preceding: [] };
+        }
+        const entryOf = msg => ({
+            role: msg.isSelf || msg.role === 'user' ? 'user' : 'assistant',
+            isSelf: Boolean(msg.isSelf || msg.role === 'user'),
+            speaker: msg.isSelf || msg.role === 'user' ? (userProfile?.name || '用户') : (character?.name || '角色'),
+            content: String(msg.content || '')
+        });
+        const preceding = [];
+        for (let i = messageIndex - 1; i >= 0 && preceding.length < 2; i--) {
+            const item = history[i];
+            if (!item || item.role === 'system' || !String(item.content || '').trim()) continue;
+            preceding.unshift(entryOf(item));
+        }
+        return { character, user: userProfile, current: entryOf(history[messageIndex]), preceding };
+    }
+    const h3Preset = {
+        name: H3_PRESET_NAME,
+        get() {
+            const list = get('presets');
+            if (!Array.isArray(list)) return { available: false, exists: false, enabled: false, content: '' };
+            const item = list.find(p => p && p.name === H3_PRESET_NAME);
+            return { available: true, exists: Boolean(item), enabled: Boolean(item && item.enabled !== false), content: item ? String(item.content || '') : '' };
+        },
+        ensure(defaultContent, enable = false) {
+            const list = get('presets');
+            if (!Array.isArray(list)) return { available: false, exists: false, enabled: false, content: '' };
+            let item = list.find(p => p && p.name === H3_PRESET_NAME);
+            if (!item) {
+                item = { name: H3_PRESET_NAME, content: String(defaultContent || ''), enabled: Boolean(enable), role: 'system' };
+                list.push(item);
+            }
+            return { available: true, exists: true, enabled: item.enabled !== false, content: String(item.content || '') };
+        },
+        setEnabled(nextEnabled, defaultContent) {
+            const list = get('presets');
+            if (!Array.isArray(list)) return { available: false, exists: false, enabled: false, content: '' };
+            let item = list.find(p => p && p.name === H3_PRESET_NAME);
+            if (!item) {
+                item = { name: H3_PRESET_NAME, content: String(defaultContent || ''), enabled: Boolean(nextEnabled), role: 'system' };
+                list.push(item);
+            } else {
+                item.enabled = Boolean(nextEnabled);
+            }
+            return { available: true, exists: true, enabled: item.enabled !== false, content: String(item.content || '') };
+        },
+        resetContent(defaultContent) {
+            const list = get('presets');
+            if (!Array.isArray(list)) return { available: false, exists: false, enabled: false, content: '' };
+            let item = list.find(p => p && p.name === H3_PRESET_NAME);
+            if (!item) {
+                item = { name: H3_PRESET_NAME, content: String(defaultContent || ''), enabled: false, role: 'system' };
+                list.push(item);
+            } else {
+                item.content = String(defaultContent || '');
+            }
+            return { available: true, exists: true, enabled: item.enabled !== false, content: String(item.content || '') };
+        },
+        openManager() {
+            try { state?.closeNavigation?.(); } catch { /* ignore */ }
+            if (state?.currentView && typeof state.currentView === 'object' && 'value' in state.currentView) {
+                state.currentView.value = 'presets';
+                return true;
+            }
+            return false;
+        }
+    };
+    const h3Context = {
+        anchors: Object.freeze({ ...ANCHORS }),
+        character: readCharacterProfile,
+        user: readUserProfile,
+        chatSettings: readLiveChatSettings,
+        scene: readScene
+    };
     const external = {
         version: 2, anchors: ANCHORS.version, flush, context, describeCard, installUi,
+        h3Preset, h3Context,
         imageKey: () => String(get('settings')?.imageGenKey || ''),
         register(name, handler) { hooks.set(name, handler); return () => { if (hooks.get(name) === handler) hooks.delete(name); }; },
         capabilities() { const missing = ANCHORS.save.filter(key => !markers.has(key)); if (!mounted) missing.push('mounted'); if (!storage) missing.push('storage'); return { flush: !missing.length, images: Boolean(state && hooks.has('image-request')), missing }; },
